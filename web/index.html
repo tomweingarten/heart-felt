@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Heart Felt</title>
+<meta name="theme-color" content="#f3ecdc">
+<style>
+@font-face{font-family:'Poiret One';src:url(fonts/poiret-one.woff2) format('woff2');font-display:block}
+@font-face{font-family:'IBM Plex Mono';font-weight:400;src:url(fonts/plex-mono-400.woff2) format('woff2');font-display:block}
+@font-face{font-family:'IBM Plex Mono';font-weight:400;font-style:italic;src:url(fonts/plex-mono-400i.woff2) format('woff2');font-display:block}
+@font-face{font-family:'IBM Plex Mono';font-weight:500;src:url(fonts/plex-mono-500.woff2) format('woff2');font-display:block}
+</style>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="glow" id="glow" aria-hidden="true"></div>
+<div class="wrap">
+  <header>
+    <h1>Heart Felt</h1>
+    <div class="strap">
+      <span class="dot" id="dot" data-state="off"></span>
+      <span id="strapText">No strap</span>
+      <button class="small" id="connect" type="button">Connect strap</button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button type="button" role="tab" data-view="practice" aria-selected="true">Practice</button>
+    <button type="button" role="tab" data-view="assess" aria-selected="false">Find my rate</button>
+    <button type="button" role="tab" data-view="progress" aria-selected="false">Progress</button>
+  </nav>
+
+  <p class="warn" id="noBt" hidden>This browser can't reach Bluetooth. Use Chrome on a desktop or Chromebook, or the Bluefy browser on iPhone. On Linux, enable <code>chrome://flags/#enable-experimental-web-platform-features</code>.</p>
+
+  <!-- ============ PRACTICE ============ -->
+  <section id="view-practice" class="view">
+    <div class="live">
+      <div class="stage">
+        <svg viewBox="0 0 300 300" aria-hidden="true">
+          <circle cx="150" cy="150" r="118" fill="none" stroke="var(--line)" stroke-width=".7"/>
+          <g id="rays" class="petals"></g>
+          <circle id="breath" cx="150" cy="150" r="50" fill="var(--well)" stroke="var(--spot)" stroke-width=".9"/>
+          <circle cx="150" cy="150" r="132" fill="none" stroke="var(--line)" stroke-width=".7"/>
+          <circle id="prog" cx="150" cy="150" r="132" fill="none" stroke="var(--brass)" stroke-width="1.4" stroke-linecap="round"
+            stroke-dasharray="829.4" stroke-dashoffset="829.4" transform="rotate(-90 150 150)"/>
+        </svg>
+        <div class="readout"><div class="phase" id="phase">Ready</div><div class="count" id="count"></div></div>
+      </div>
+      <figure class="fig">
+        <figcaption>Heart rate, last minute</figcaption>
+        <canvas id="chart" height="220"></canvas>
+        <p class="feel" id="feel" aria-live="polite">Feel your heart: faster as you breathe in, slower as you breathe out.</p>
+        <div class="key"><span class="k heart"></span>heart rate (bpm)<span class="k air"></span>breath guide<span class="k chest"></span>your breath</div>
+      </figure>
+    </div>
+
+    <dl class="nums" id="nums">
+      <div><dt>Heart rate</dt><dd id="nHR">–</dd></div>
+      <div><dt>Swing per breath</dt><dd id="nRSA">–</dd></div>
+      <div><dt>Steady rhythm</dt><dd id="nCoh">–</dd></div>
+      <div><dt>Your breathing</dt><dd id="nBR">–</dd></div>
+      <div><dt>Air per minute vs rest</dt><dd id="nVol">–</dd></div>
+    </dl>
+    <p class="cue" id="cue" role="status" hidden>You're moving more air than at rest. Make each breath smaller and quieter: same timing, less depth.</p>
+
+    <div id="before" class="block">
+      <dl class="spec">
+        <dt>Length</dt>
+        <dd class="seg" id="length">
+          <button type="button" data-min="5">5 min</button>
+          <button type="button" data-min="10">10 min</button>
+          <button type="button" data-min="15">15 min</button>
+        </dd>
+        <dt>Anxious now?</dt>
+        <dd class="scale" id="anxBefore"></dd>
+      </dl>
+      <button class="go" id="go" type="button">Begin</button>
+      <details id="opts">
+        <summary>Settings</summary>
+        <dl class="spec">
+          <dt>Rate</dt>
+          <dd class="rate">
+            <button class="small" id="rateDown" type="button" aria-label="Slower">−</button>
+            <span id="rateText"></span>
+            <button class="small" id="rateUp" type="button" aria-label="Faster">+</button>
+          </dd>
+          <dt>Breath</dt>
+          <dd class="seg" id="ratio">
+            <button type="button" data-r="0.5">Even</button>
+            <button type="button" data-r="0.4">Longer out</button>
+            <button type="button" data-r="0.333">Twice as long out</button>
+          </dd>
+          <dt>During practice</dt>
+          <dd class="seg" id="show">
+            <button type="button" data-s="breath">Breath only</button>
+            <button type="button" data-s="heart">Breath + heart</button>
+            <button type="button" data-s="all">With numbers</button>
+          </dd>
+          <dt>Feel it first</dt>
+          <dd><button class="tog" id="feeltog" type="button"></button></dd>
+          <dt>Full screen</dt>
+          <dd><button class="tog" id="fulltog" type="button"></button></dd>
+          <dt>Resting minute</dt>
+          <dd><button class="tog" id="baseline" type="button"></button></dd>
+          <dt>Sound</dt>
+          <dd><button class="tog" id="sound" type="button"></button></dd>
+          <dt>Glow</dt>
+          <dd><button class="tog" id="glowtog" type="button"></button></dd>
+        </dl>
+      </details>
+    </div>
+
+    <div id="after" class="block" hidden>
+      <dl class="result" id="result"></dl>
+      <dl class="spec">
+        <dt>Anxious now?</dt><dd class="scale" id="anxAfter"></dd>
+        <dt>Focused now?</dt><dd class="scale" id="focusAfter"></dd>
+      </dl>
+      <button class="go" id="save" type="button">Save</button>
+      <button class="small ghost" id="discard" type="button">Discard</button>
+    </div>
+
+    <p class="note">In through the nose, out through gently pursed lips. Small, quiet breaths: if you feel dizzy or tingly, breathe smaller. Tongue on the roof of the mouth, teeth apart.</p>
+  </section>
+
+  <!-- ============ FIND MY RATE ============ -->
+  <section id="view-assess" class="view" hidden>
+    <div id="aIntro" class="block">
+      <dl class="spec">
+        <dt>Steps</dt>
+        <dd class="seg" id="aMode">
+          <button type="button" data-mode="full">6.5 → 4.5, by 0.5</button>
+          <button type="button" data-mode="fine">Fine, around my rate</button>
+        </dd>
+        <dt>Rates</dt><dd id="aRates"></dd>
+        <dt>Takes</dt><dd id="aTakes"></dd>
+      </dl>
+      <p class="note">Two minutes at each rate, with two minutes of normal breathing in between. Sit still; rate how each one felt during the rest. Do this 2–3 times on different days in the first week — the best rate moves around.</p>
+      <button class="go" id="aGo" type="button">Begin</button>
+    </div>
+
+    <div id="aRun" hidden>
+      <div class="live">
+        <div class="stage">
+          <svg viewBox="0 0 300 300" aria-hidden="true">
+            <circle cx="150" cy="150" r="118" fill="none" stroke="var(--line)" stroke-width=".7"/>
+          <g id="aRays" class="petals"></g>
+          <circle id="aBreath" cx="150" cy="150" r="50" fill="var(--well)" stroke="var(--spot)" stroke-width=".9"/>
+          <circle cx="150" cy="150" r="132" fill="none" stroke="var(--line)" stroke-width=".7"/>
+          <circle id="aProg" cx="150" cy="150" r="132" fill="none" stroke="var(--brass)" stroke-width="1.4" stroke-linecap="round"
+            stroke-dasharray="829.4" stroke-dashoffset="829.4" transform="rotate(-90 150 150)"/>
+        </svg>
+          <div class="readout"><div class="phase" id="aPhase">Rest</div><div class="count" id="aCount"></div></div>
+        </div>
+        <figure class="fig">
+          <figcaption id="aStep">Step</figcaption>
+          <canvas id="aChart" height="220"></canvas>
+          <div class="key"><span class="k heart"></span>heart rate (bpm)<span class="k air"></span>breath guide<span class="k chest"></span>your breath</div>
+        </figure>
+      </div>
+    </div>
+
+    <div id="comfort" class="block" hidden>
+      <p class="ask" id="comfortQ">How did that rate feel?</p>
+      <div class="seg">
+        <button type="button" data-c="easy">Easy</button>
+        <button type="button" data-c="ok">OK</button>
+        <button type="button" data-c="hard">Hard / air hungry</button>
+      </div>
+    </div>
+    <div id="aDone" class="block" hidden>
+      <h2 id="aVerdict"></h2>
+      <table class="tbl" id="aTable"></table>
+      <p class="note" id="aWhy"></p>
+      <div class="row">
+        <button class="go" id="aUse" type="button"></button>
+        <button class="small ghost" id="aAgain" type="button">Back</button>
+      </div>
+    </div>
+
+    <h2 class="sub">Past results</h2>
+    <table class="tbl" id="aHist"></table>
+  </section>
+
+  <!-- ============ PROGRESS ============ -->
+  <section id="view-progress" class="view" hidden>
+    <div class="cards" id="cards"></div>
+    <div id="figs"></div>
+    <p class="note">Night numbers come from the sleep dashboard. Practice numbers come from saved sessions.</p>
+  </section>
+</div>
+<div class="bar" id="bar">
+  <span id="barText"></span>
+  <button class="small" id="full" type="button">Full screen (F)</button>
+  <button class="small" id="stop" type="button">Stop</button>
+</div>
+<div class="tip" id="tip" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

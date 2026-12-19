@@ -1,0 +1,6 @@
+{
+ "data": "/path/to/session/data",
+ "port": 8093,
+ "sleep": "http://localhost:8001",
+ "sleep_breathing": ["resp_rate"]
+}

@@ -1,0 +1,15 @@
+# Example systemd unit: change the user and paths, then copy to /etc/systemd/system/.
+[Unit]
+Description=Heart Felt (HRV biofeedback)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=YOUR_USER
+WorkingDirectory=/opt/heart-felt
+ExecStart=/usr/bin/python3 /opt/heart-felt/server.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

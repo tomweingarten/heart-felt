@@ -1,0 +1,649 @@
+import * as D from './dsp.js';
+import { H10, SimH10, bluetoothAvailable } from './h10.js';
+import { SimBody } from './sim.js';
+
+const Q = new URLSearchParams(location.search);
+const SIM = Q.has('sim'), SIM_SAVE = Q.get('sim') === 'save';
+const $ = id => document.getElementById(id);
+const now = () => performance.now() / 1000;
+const fmt = s => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
+const r1 = x => x == null || isNaN(x) ? null : Math.round(x * 10) / 10;
+const esc = x => String(x ?? '–').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+// ---------------- state ----------------
+const DEFAULTS = { bpm: 5.5, ratioIn: 0.4, mins: 10, baseline: true, sound: true, glow: true, show: 'heart', full: true, feel: true, assessMode: 'full' };
+let settings = { ...DEFAULTS };
+let strap = null, connected = false;
+let beats = [], acc = [], cleaner = new D.RRCleaner();
+let run = null;            // active practice or assessment
+let sessions = [];
+let audio = null, lock = null;
+
+try { Object.assign(settings, JSON.parse(localStorage.getItem('bf-settings') || '{}')); } catch { }
+
+async function api(path, body) {
+  const r = await fetch('api/' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+function saveSettings() {
+  localStorage.setItem('bf-settings', JSON.stringify(settings));
+  if (!SIM) api('settings', settings).catch(() => { });
+}
+
+// ---------------- strap ----------------
+function onBeat(b) {
+  // One push can return several beats (a split or held one): the last ends now, the others before it.
+  let t = b.t;
+  const add = cleaner.push(b.rr).filter(c => c.rr).reverse().map(c => { const x = { t, rr: Math.round(c.rr), art: c.art }; t -= c.rr / 1000; return x; });
+  beats.push(...add.reverse());
+  if (!run && beats.length > 600) beats = beats.slice(-300);   // idle: keep only a few minutes
+  $('nHR').textContent = Math.round(60000 / beats[beats.length - 1]?.rr || 0) || '–';
+}
+function onAcc(samples) {
+  acc.push(...samples);
+  if (run?.chestLog) run.chestLog.push(...samples.filter(() => run.chestN++ % 5 === 0).map(s => [Math.round((s.t - run.tStart) * 100) / 100, s.x, s.y, s.z]));
+  const cut = now() - 150;
+  if (acc.length > 5000) acc = acc.filter(s => s.t >= cut);
+}
+function onStatus(text, state) {
+  $('strapText').textContent = text; $('dot').dataset.state = state;
+  connected = state === 'on'; document.body.dataset.strap = state;
+  $('connect').textContent = connected ? 'Disconnect' : 'Connect strap';
+  updateButtons();
+}
+let connecting = false;
+$('connect').onclick = async () => {
+  if (connected) { strap.disconnect(); return; }
+  if (connecting) return;                      // a double click must not create two straps feeding one page
+  connecting = true;
+  try {
+    strap = SIM ? new SimH10({ onBeat, onAcc, onStatus }, Object.assign(new SimBody({ seed: Date.now() % 1e6 }), { overbreathe: +new URLSearchParams(location.search).get('over') || 1 })) : new H10({ onBeat, onAcc, onStatus });
+    await strap.connect();
+  } catch (e) { if (e.name !== 'NotFoundError') onStatus(`Couldn't connect: ${e.message}`, 'off'); }
+  finally { connecting = false; }
+};
+if (!SIM && !bluetoothAvailable()) { $('noBt').hidden = false; $('connect').disabled = true; }
+
+// The simulated body has to know what the pacer is asking it to do.
+function simPaced(tin, tout, t0) { if (SIM && strap?.body) strap.body.setPaced(tin, tout, t0 - strap.t0); }
+function simFree() { if (SIM && strap?.body) strap.body.setFree(14); }
+
+// ---------------- sound + glow + wake ----------------
+function silence() {
+  const n = 4000, b = new ArrayBuffer(44 + n * 2), v = new DataView(b), s = (o, x) => [...x].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  s(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); s(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 8000, true); v.setUint32(28, 16000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); s(36, 'data'); v.setUint32(40, n * 2, true);
+  const a = new Audio('data:audio/wav;base64,' + btoa(String.fromCharCode(...new Uint8Array(b)))); a.loop = true; return a;
+}
+let keep = null;
+async function wake() {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { }
+  try { keep = keep || silence(); keep.play().catch(() => { }); } catch { }
+  try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); await audio.resume(); } catch { audio = null; }
+  try { lock = await navigator.wakeLock?.request('screen'); } catch { lock = null; }
+}
+function sleepScreen() { try { lock?.release(); } catch { } lock = null; setTimeout(() => { if (!run) try { keep?.pause(); } catch { } }, 4000); }
+function tone(f, dur) {
+  if (!settings.sound || !audio) return;
+  const o = audio.createOscillator(), g = audio.createGain(), n = audio.currentTime;
+  o.type = 'triangle'; o.frequency.value = f; g.gain.setValueAtTime(0, n); g.gain.linearRampToValueAtTime(.25, n + .08); g.gain.exponentialRampToValueAtTime(.0001, n + dur);
+  o.connect(g).connect(audio.destination); o.start(n); o.stop(n + dur + .05);
+}
+document.addEventListener('visibilitychange', async () => { if (run && document.visibilityState === 'visible') try { lock = await navigator.wakeLock?.request('screen'); } catch { } });
+
+// ---------------- full screen + big-monitor scaling ----------------
+// A session takes over the window (body.running); the bar with time left + Stop only shows while the mouse moves.
+let autoFull = false;
+const isFull = () => !!document.fullscreenElement;
+function enterFull() {
+  if (!settings.full || isFull()) return;
+  autoFull = true; document.documentElement.requestFullscreen?.().catch(() => { autoFull = false; });
+}
+function leaveFull() { if (autoFull && isFull()) document.exitFullscreen().catch(() => { }); autoFull = false; }
+function toggleFull() { autoFull = false; (isFull() ? document.exitFullscreen() : document.documentElement.requestFullscreen?.())?.catch(() => { }); }
+$('full').onclick = toggleFull;
+$('stop').onclick = () => run?.kind === 'practice' ? finishPractice(true) : run && endAssess(true);
+document.addEventListener('fullscreenchange', () => { $('full').textContent = isFull() ? 'Leave full screen (F)' : 'Full screen (F)'; if (!isFull()) autoFull = false; });
+document.addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  if (e.key.toLowerCase() === 'f') toggleFull();
+  else if (e.key === ' ' && !run && connected && document.activeElement === document.body && $('before').offsetParent) { e.preventDefault(); startPractice(); }
+});
+let idleTimer = null;
+function stir() { document.body.classList.remove('idle'); clearTimeout(idleTimer); idleTimer = setTimeout(() => document.body.classList.add('idle'), 2500); }
+for (const ev of ['pointermove', 'pointerdown', 'keydown']) document.addEventListener(ev, stir);
+stir();
+// Outside a session, scale the whole page up with the window so it reads from a chair on a large monitor.
+function fit() { document.documentElement.style.setProperty('--zoom', Math.max(1, Math.min(2, innerHeight / 1000, innerWidth / 1000)).toFixed(2)); }
+addEventListener('resize', fit); fit();
+
+// ---------------- ring ----------------
+// An engraved flower: PETALS circles around the core that spread and grow on the in-breath, close on the out-breath.
+const PETALS = 18, still = matchMedia('(prefers-reduced-motion: reduce)');
+for (const id of ['rays', 'aRays']) $(id).innerHTML = '<circle fill="none"/>'.repeat(PETALS);
+const CIRC = 2 * Math.PI * 132;
+function setRing(which, vol, progress) {
+  const b = which === 'a' ? 'aBreath' : 'breath', p = which === 'a' ? 'aProg' : 'prog', f = which === 'a' ? 'aRays' : 'rays';
+  const turn = still.matches ? 0 : now() / 480 * 2 * Math.PI, d = 18 + 34 * vol, r = (40 + 26 * vol).toFixed(2);
+  [...$(f).children].forEach((c, i) => {
+    const a = turn + i / PETALS * 2 * Math.PI;
+    c.setAttribute('cx', (150 + d * Math.sin(a)).toFixed(2)); c.setAttribute('cy', (150 - d * Math.cos(a)).toFixed(2)); c.setAttribute('r', r);
+  });
+  $(b).setAttribute('r', (50 + 22 * vol).toFixed(2));
+  $(p).setAttribute('stroke-dashoffset', (CIRC * (1 - progress)).toFixed(1)); $(p).style.opacity = progress > 0 ? 1 : 0;
+  $('glow').style.opacity = settings.glow && run ? (parseFloat(css('--glow-max')) * vol).toFixed(3) : 0;
+}
+// The word in the middle fades in when it changes instead of snapping.
+function setPhase(id, text) {
+  const el = $(id); if (el.textContent === text) return;
+  el.textContent = text; if (run && !still.matches) el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 900, easing: 'ease-out' });
+}
+
+// ---------------- live chart (canvas) ----------------
+// Last 60 s of heart rate over the breath guide; the guide runs 8 s ahead so the next breath is visible.
+// Pale wave = the guide. Green line = your chest movement. Orange line = heart rate.
+const view = { lo: null, hi: null, t: 0 };
+let chest = null, chestAt = 0, chestEnd = 0;     // latest breath trace; chestEnd moves smoothly although samples arrive in bursts
+function updateChest(pacer, t1) {
+  if (!pacer || !run) { chest = null; chestEnd = 0; return; }
+  if (t1 - chestAt >= .5 || t1 < chestAt) {
+    chestAt = t1;
+    const end = acc.length ? acc[acc.length - 1].t : 0;
+    if (pacer !== run.chestPacer) { run.chestPacer = pacer; chestEnd = 0; }
+    chest = end > t1 - 5 ? D.breathTrace(acc, Math.max(pacer.t0, end - 62), end, pacer, run.chestLock) : null;
+    if (chest) run.chestLock = chest.lock;
+  }
+  if (chest) chestEnd = Math.max(chestEnd, Math.min(chest.t0 + (chest.v.length - 1) / chest.fs, t1 - 1.5));
+}
+// Smooth curve through every point without overshooting between them (monotone cubic), so peaks stay true.
+function curve(g, p) {
+  const n = p.length, s = [], m = []; if (n < 2) return;
+  for (let i = 0; i < n - 1; i++) s.push((p[i + 1][1] - p[i][1]) / (p[i + 1][0] - p[i][0] || 1e-6));
+  for (let i = 0; i < n; i++) m.push(i === 0 ? s[0] : i === n - 1 ? s[n - 2] : s[i - 1] * s[i] <= 0 ? 0 : 2 * s[i - 1] * s[i] / (s[i - 1] + s[i]));
+  g.beginPath(); g.moveTo(...p[0]);
+  for (let i = 0; i < n - 1; i++) { const dx = (p[i + 1][0] - p[i][0]) / 3; g.bezierCurveTo(p[i][0] + dx, p[i][1] + m[i] * dx, p[i + 1][0] - dx, p[i + 1][1] - m[i + 1] * dx, ...p[i + 1]); }
+}
+function drawLive(canvas, pacer) {
+  const box = canvas.getBoundingClientRect(), W = box.width, H = box.height || 220, u = Math.max(1, H / 220), dpr = window.devicePixelRatio || 1, big = !!run;
+  if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) { canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); }
+  const g = canvas.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const st = getComputedStyle(document.documentElement), col = v => st.getPropertyValue(v).trim();
+  const t1 = now(), t0 = t1 - 60, ahead = 8, padL = 34 * u, padB = (big ? 14 : 18) * u, w = W - padL, h = H - padB - 6, base = 6 + h;
+  const X = t => padL + (t - t0) / (60 + ahead) * w, airY = v => base - v * h * .9;
+  g.lineJoin = g.lineCap = 'round';
+  g.save(); g.beginPath(); g.rect(padL, 0, w, H); g.clip();
+  if (pacer) {
+    const a = Math.max(t0, pacer.t0);
+    g.beginPath(); g.moveTo(X(a), base);
+    for (let t = a; t <= t1 + ahead; t += 0.1) g.lineTo(X(t), airY(D.pacerVolume(t - pacer.t0, pacer.tin, pacer.tout)));
+    g.lineTo(X(t1 + ahead), base); g.closePath();
+    const f = g.createLinearGradient(0, airY(1), 0, base); f.addColorStop(0, col('--air-fill')); f.addColorStop(1, col('--air-none')); g.fillStyle = f; g.fill();
+  }
+  updateChest(pacer, t1);
+  if (chest) {
+    const p = []; chest.v.forEach((v, i) => { const t = chest.t0 + (i + .5) / chest.fs; if (t >= t0 - 1 && t <= chestEnd) p.push([X(t), airY(Math.max(-.05, Math.min(1.08, v)))]); });
+    curve(g, p); g.strokeStyle = col('--air'); g.lineWidth = 1.6 * u; g.stroke();
+  }
+  const pts = beats.filter(b => b.t >= t0 - 3).map(b => [b.t, 60000 / b.rr]);
+  let Y = null;
+  if (pts.length > 1) {
+    let lo = Math.min(...pts.map(p => p[1])), hi = Math.max(...pts.map(p => p[1]));
+    lo = Math.floor(lo / 5) * 5 - 5; hi = Math.ceil(hi / 5) * 5 + 5; if (hi - lo < 20) hi = lo + 20;
+    const k = view.lo == null || t1 - view.t > 5 ? 1 : 1 - Math.exp(-(t1 - view.t) / 1.5);      // the scale glides to its new range
+    view.lo = k === 1 ? lo : view.lo + (lo - view.lo) * k; view.hi = k === 1 ? hi : view.hi + (hi - view.hi) * k; view.t = t1;
+    Y = v => base - (v - view.lo) / (view.hi - view.lo) * h;
+    if (!big) for (let v = Math.ceil(view.lo / 10) * 10; v <= view.hi; v += 10) { g.strokeStyle = col('--line'); g.lineWidth = 1; g.beginPath(); g.moveTo(padL, Y(v)); g.lineTo(W, Y(v)); g.stroke(); }
+    const p = pts.map(([t, v]) => [X(t), Y(v)]).filter((q, i, all) => !i || q[0] > all[i - 1][0]);
+    curve(g, p); g.strokeStyle = col('--heart'); g.lineWidth = 2.2 * u; g.stroke();
+    const e = p[p.length - 1]; g.beginPath(); g.arc(e[0], e[1], 3.6 * u, 0, 7); g.fillStyle = col('--heart'); g.fill();
+  }
+  if (big) {                                        // the past and the future dissolve at the edges
+    g.globalCompositeOperation = 'destination-out';
+    for (const [x0, x1] of [[padL, padL + w * .14], [W, W - w * .1]]) {
+      const f = g.createLinearGradient(x0, 0, x1, 0); f.addColorStop(0, '#000'); f.addColorStop(1, '#0000'); g.fillStyle = f; g.fillRect(Math.min(x0, x1), 0, Math.abs(x1 - x0), H);
+    }
+  }
+  g.restore();
+  g.font = `${10 * u}px ${col('--mono')}`; g.fillStyle = col('--ink-soft'); g.textAlign = 'right';
+  if (Y) { for (let v = Math.ceil(view.lo / 10) * 10; v <= view.hi; v += 10) if (Y(v) > 9 * u && Y(v) < base) g.fillText(v, padL - 6 * u, Y(v) + 3 * u); }
+  else { g.textAlign = 'center'; g.fillText(connected ? 'Waiting for heartbeats…' : 'Connect the strap to see your heart rate', W / 2, H / 2); }
+  if (!big) { g.textAlign = 'left'; g.fillText('−60 s', padL, H - 4); g.textAlign = 'right'; g.fillText('now', X(t1) + 12 * u, H - 4); }
+}
+function liveLoop() {
+  const c = run?.kind === 'assess' ? $('aChart') : $('chart');
+  if (c.offsetParent) drawLive(c, run?.pacer || null);
+  requestAnimationFrame(liveLoop);
+}
+requestAnimationFrame(liveLoop);
+
+// Rolling metrics, once a second during a run.
+function metrics(pacer, since) {
+  const t1 = now(), t0 = Math.max(since, t1 - 64);
+  if (t1 - since < 30) return null;
+  const hr = D.hrSeries(beats, t0, t1);
+  const coh = D.coherence(hr);
+  const rsa = pacer ? D.rsaAmplitude(D.hrSeries(beats, Math.max(since, t1 - 60), t1), Math.max(since, t1 - 60) - pacer.t0, pacer.tin, pacer.tout) : null;
+  const br = D.breathing(acc, Math.max(since, t1 - 45), t1);
+  return { coh: coh?.fraction ?? null, rsa, br: br?.rate ?? null, vr: pacer ? D.ventRatio(br, restVent()) : null, hr: D.meanHR(beats.filter(b => b.t > t1 - 10)) };
+}
+// Resting air-per-minute baseline: this session's resting minute, else the median of recent sessions' (same strap).
+function restVent() {
+  if (run?.restVent) return run.restVent;
+  const v = sessions.filter(s => s.type === 'practice' && s.restVent && (SIM || s.device !== 'sim')).slice(-5).map(s => s.restVent).sort((a, b) => a - b);
+  return v.length ? v[v.length >> 1] : null;
+}
+let bigSince = null;
+function breathCue(m) {
+  // Over-breathing cue: needs 20 s in a row above the threshold, clears as soon as it drops back.
+  if (m?.vr != null && m.vr > D.OVERBREATHE) bigSince ??= now(); else bigSince = null;
+  $('cue').hidden = bigSince == null || now() - bigSince < 20;
+}
+function showNums(m) {
+  breathCue(m);
+  $('nVol').innerHTML = m?.vr != null ? `${m.vr.toFixed(1)}<small>×</small>` : '–';
+  $('nRSA').innerHTML = m?.rsa != null ? `${Math.round(m.rsa)} <small>bpm</small>` : '–';
+  $('nCoh').innerHTML = m?.coh != null ? `${Math.round(m.coh * 100)}<small>%</small>` : '–';
+  $('nBR').innerHTML = m?.br != null ? `${m.br.toFixed(1)} <small>/ min</small>` : '–';
+}
+
+// ---------------- practice ----------------
+const times = () => D.rateToTimes(settings.bpm, settings.ratioIn);
+function scale(id, key) {
+  const el = $(id); el.innerHTML = '';
+  for (let i = 0; i <= 10; i++) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = i; b.setAttribute('aria-pressed', 'false');
+    b.onclick = () => { const on = el.dataset.v === String(i); el.dataset.v = on ? '' : i; [...el.children].forEach(c => c.setAttribute('aria-pressed', !on && c === b)); };
+    el.appendChild(b);
+  }
+  el.dataset.v = '';
+}
+const scaleVal = id => $(id).dataset.v === '' ? null : +$(id).dataset.v;
+scale('anxBefore'); scale('anxAfter'); scale('focusAfter');
+
+function syncPractice() {
+  const { tin, tout } = times();
+  $('rateText').textContent = `${settings.bpm.toFixed(2).replace(/0$/, '')} / min · ${tin} in · ${tout} out`;
+  document.querySelectorAll('#ratio button').forEach(b => b.setAttribute('aria-pressed', Math.abs(+b.dataset.r - settings.ratioIn) < .01));
+  document.querySelectorAll('#length button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.min === settings.mins));
+  const tog = (id, on, a, b) => { $(id).setAttribute('aria-pressed', on); $(id).textContent = on ? a : b; };
+  tog('baseline', settings.baseline, 'First, 1 min breathing normally', 'Skip');
+  tog('sound', settings.sound, 'Soft tones', 'Silent'); tog('glowtog', settings.glow, 'Screen glow', 'Off'); tog('fulltog', settings.full, 'When a session starts', 'Off'); tog('feeltog', settings.feel, 'Heart line hides 1 min in 3', 'Off');
+  document.querySelectorAll('#show button').forEach(b => b.setAttribute('aria-pressed', b.dataset.s === settings.show));
+  if (!run) { $('count').textContent = `${settings.bpm.toFixed(2).replace(/0$/, '')} / min`; }
+  syncAssessIntro();
+}
+$('rateDown').onclick = () => { settings.bpm = Math.max(4, Math.round((settings.bpm - .25) * 4) / 4); saveSettings(); syncPractice(); };
+$('rateUp').onclick = () => { settings.bpm = Math.min(7, Math.round((settings.bpm + .25) * 4) / 4); saveSettings(); syncPractice(); };
+$('ratio').onclick = e => { const b = e.target.closest('button'); if (b) { settings.ratioIn = +b.dataset.r; saveSettings(); syncPractice(); } };
+$('length').onclick = e => { const b = e.target.closest('button'); if (b) { settings.mins = +b.dataset.min; saveSettings(); syncPractice(); } };
+$('show').onclick = e => { const b = e.target.closest('button'); if (b) { settings.show = b.dataset.s; saveSettings(); syncPractice(); updateButtons(); } };
+$('feeltog').onclick = () => { settings.feel = !settings.feel; saveSettings(); syncPractice(); };
+$('fulltog').onclick = () => { settings.full = !settings.full; saveSettings(); syncPractice(); };
+$('baseline').onclick = () => { settings.baseline = !settings.baseline; saveSettings(); syncPractice(); };
+$('sound').onclick = () => { settings.sound = !settings.sound; saveSettings(); syncPractice(); };
+$('glowtog').onclick = () => { settings.glow = !settings.glow; saveSettings(); syncPractice(); };
+
+function updateButtons() {
+  const noBt = !SIM && !bluetoothAvailable();
+  $('go').disabled = noBt; $('go').textContent = connected ? 'Begin' : 'Connect strap';
+  document.body.classList.toggle('running', !!run); document.body.dataset.show = run?.kind === 'assess' ? 'heart' : settings.show;
+  $('aGo').disabled = !connected; $('aGo').textContent = connected ? 'Begin' : 'Connect the strap first';
+  document.querySelectorAll('.tabs button').forEach(b => b.disabled = !!run && b.getAttribute('aria-selected') !== 'true');
+}
+
+$('go').onclick = () => { if (!run) connected ? startPractice() : $('connect').click(); };
+
+async function startPractice() {
+  enterFull();                                 // before any await: full screen needs the click itself
+  await wake();
+  const { tin, tout } = times(), t = now();
+  beats = beats.filter(b => b.t > t - 5);
+  run = {
+    kind: 'practice', tStart: t, tin, tout, bpm: settings.bpm, mins: settings.mins, baseline: settings.baseline,
+    tPaced: settings.baseline ? t + 60 : t, anxietyBefore: scaleVal('anxBefore'), samples: [], lastPhase: '', chestLog: [], chestN: 0,
+  };
+  run.pacer = run.baseline ? null : { t0: run.tPaced, tin, tout };
+  if (!run.baseline) simPaced(tin, tout, run.tPaced); else simFree();
+  $('before').hidden = true; $('after').hidden = true;
+  run.tick = setInterval(practiceTick, 1000);
+  run.loop = setInterval(practiceFrame, 250);   // rAF stops in hidden tabs; this keeps the pacer and timing going
+  updateButtons(); requestAnimationFrame(practiceFrame);
+}
+function practiceFrame(fromRaf) {
+  if (run?.kind !== 'practice') return;
+  const t = now(), total = run.tPaced + run.mins * 60 - run.tStart;
+  $('barText').textContent = `${fmt(total - (t - run.tStart))} left`;
+  if (t < run.tPaced) {
+    setPhase('phase', 'Rest'); $('count').textContent = `Breathe normally\n${Math.ceil(run.tPaced - t)} s`;
+    setRing('p', 0, (t - run.tStart) / total);
+  } else {
+    if (!run.pacer) { run.pacer = { t0: run.tPaced, tin: run.tin, tout: run.tout }; simPaced(run.tin, run.tout, run.tPaced); }
+    const p = (t - run.tPaced) % (run.tin + run.tout), inhale = p < run.tin;
+    const ph = inhale ? 'In' : 'Out';
+    if (ph !== run.lastPhase) { run.lastPhase = ph; tone(inhale ? 523 : 392, inhale ? 1.2 : 1.6); }
+    setPhase('phase', ph); $('count').textContent = settings.show === 'all' ? Math.ceil(inhale ? run.tin - p : run.tin + run.tout - p) : '';
+    document.body.dataset.feel = settings.feel && settings.show !== 'breath' && D.feelAt(t - run.tPaced, run.mins * 60) ? 'on' : '';
+    setRing('p', D.pacerVolume(t - run.tPaced, run.tin, run.tout), (t - run.tStart) / total);
+    if (t >= run.tPaced + run.mins * 60) { finishPractice(false); return; }
+  }
+  if (fromRaf !== false && typeof fromRaf === 'number') requestAnimationFrame(practiceFrame);
+}
+function practiceTick() {
+  const t = now();
+  if (t < run.tPaced) { showNums(metrics(null, run.tStart)); return; }
+  const m = metrics(run.pacer, run.tPaced);
+  showNums(m); if (m) run.samples.push(m);
+}
+function finishPractice(early) {
+  clearInterval(run.tick); clearInterval(run.loop); const r = run; run = null; r.tEnd = now(); simFree(); document.body.dataset.feel = '';
+  setRing('p', 0, 0); sleepScreen(); updateButtons();
+  $('phase').textContent = 'Done'; $('count').textContent = '';
+  if (!early) { tone(659, 2.4); setTimeout(() => tone(523, 2.8), 500); }
+  const paced = Math.max(0, r.tEnd - r.tPaced);
+  if (paced < 60) { leaveFull(); $('before').hidden = false; $('phase').textContent = 'Ready'; syncPractice(); return; }
+  // Session summary.
+  const base = r.baseline ? beats.filter(b => b.t >= r.tStart + 5 && b.t < r.tPaced) : [];
+  const pb = beats.filter(b => b.t >= r.tPaced + 30 && b.t <= r.tEnd);
+  const hr = D.hrSeries(beats, r.tPaced + 30, r.tEnd);
+  const mean = k => { const v = r.samples.map(s => s[k]).filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+  const vol = hr && Float64Array.from({ length: hr.length }, (_, i) => D.pacerVolume(30 + i / D.FS, r.tin, r.tout));
+  const s = {
+    id: `${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-p`, type: 'practice', device: SIM ? 'sim' : 'H10',
+    start: new Date(Date.now() - (r.tEnd - r.tStart) * 1000).toISOString(), pacedMin: r1(paced / 60),
+    bpm: r.bpm, tin: r.tin, tout: r.tout,
+    rsa: r1(D.rsaAmplitude(hr, 30, r.tin, r.tout)), coherence: r1((mean('coh') ?? 0) * 100), breathRate: r1(mean('br')),
+    phase: hr ? Math.round(D.phaseAt(hr, vol, 1 / (r.tin + r.tout))) : null,
+    pacedHR: r1(D.meanHR(pb)), pacedRMSSD: r1(D.rmssd(pb)),
+    restHR: r1(D.meanHR(base)), restRMSSD: r1(D.rmssd(base)), restBreath: r.baseline ? r1(r.restBreath) : null, restVent: r.restVent ? Math.round(r.restVent * 100) / 100 : null,
+    ventRatio: r1(mean('vr')), bigBreathPct: Math.round(100 * r.samples.filter(x => x.vr != null && x.vr > D.OVERBREATHE).length / Math.max(r.samples.filter(x => x.vr != null).length, 1)),
+    artifactPct: r1(100 * pb.filter(b => b.art).length / Math.max(pb.length, 1)), anxietyBefore: r.anxietyBefore,
+  };
+  pendingSession = { summary: s, beats: beats.filter(b => b.t >= r.tStart).map(b => [r1(b.t - r.tStart), b.rr, b.art ? 1 : 0]), chest: r.chestLog };
+  const row = (k, v) => v == null ? '' : `<div><dt>${k}</dt><dd>${v}</dd></div>`;
+  $('result').innerHTML = row('Paced', `${s.pacedMin} min`) + row('Swing per breath', s.rsa != null ? `${s.rsa} bpm` : null)
+    + row('Steady rhythm', `${s.coherence}%`) + row('Your breathing', s.breathRate != null ? `${s.breathRate} / min` : null)
+    + row('Resting HRV', s.restRMSSD != null ? `${s.restRMSSD} ms` : null) + row('Resting heart rate', s.restHR != null ? `${Math.round(s.restHR)} bpm` : null)
+    + row('Resting breathing', s.restBreath != null ? `${s.restBreath} / min` : null)
+    + row('Air per minute vs rest', s.ventRatio != null ? `${s.ventRatio}×${s.ventRatio > D.OVERBREATHE ? ' — breathe smaller next time' : ''}` : null)
+    + (s.artifactPct > 5 ? row('Signal', `${s.artifactPct}% of beats corrected — wet the pads, snug the strap`) : '');
+  scale('anxAfter'); scale('focusAfter');
+  $('after').hidden = false;
+}
+// Resting breathing rate is measured at the end of the resting minute.
+setInterval(() => {
+  if (run?.kind === 'practice' && run.baseline && !run.restBreath && now() >= run.tPaced - 1) {
+    const rb = D.breathing(acc, run.tStart + 10, run.tPaced);
+    run.restBreath = rb?.rate ?? null; run.restVent = rb?.vent ?? null;
+  }
+}, 500);
+
+let pendingSession = null;
+$('save').onclick = async () => {
+  const s = pendingSession; if (!s) return;
+  leaveFull();
+  s.summary.anxietyAfter = scaleVal('anxAfter'); s.summary.focusAfter = scaleVal('focusAfter');
+  await store(s);
+  pendingSession = null; $('after').hidden = true; $('before').hidden = false; scale('anxBefore');
+  $('phase').textContent = 'Saved'; syncPractice();
+};
+$('discard').onclick = () => { leaveFull(); pendingSession = null; $('after').hidden = true; $('before').hidden = false; $('phase').textContent = 'Ready'; syncPractice(); };
+
+// Saving: the server is the record; localStorage holds anything the server didn't take, retried on load.
+async function store(s) {
+  sessions.push(s.summary);
+  if (SIM && !SIM_SAVE) return;
+  const q = JSON.parse(localStorage.getItem('bf-pending') || '[]'); q.push(s);
+  localStorage.setItem('bf-pending', JSON.stringify(q));
+  await flush();
+}
+async function flush() {
+  const q = JSON.parse(localStorage.getItem('bf-pending') || '[]'), left = [];
+  for (const s of q) { try { await api('sessions', s); } catch { left.push(s); } }
+  localStorage.setItem('bf-pending', JSON.stringify(left));
+}
+
+// ---------------- find my rate ----------------
+function assessRates() {
+  if (settings.assessMode === 'fine') {
+    const c = Math.min(6.0, Math.max(5.0, settings.bpm));
+    return [c + .5, c + .25, c, c - .25, c - .5];
+  }
+  return [6.5, 6.0, 5.5, 5.0, 4.5];
+}
+function syncAssessIntro() {
+  const rates = assessRates();
+  document.querySelectorAll('#aMode button').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === settings.assessMode));
+  $('aRates').textContent = rates.map(r => r.toFixed(2).replace(/0$/, '')).join(' → ') + ' / min';
+  $('aTakes').textContent = `${Math.round((60 + rates.length * 120 + (rates.length - 1) * 120) / 60)} min`;
+}
+$('aMode').onclick = e => { const b = e.target.closest('button'); if (b) { settings.assessMode = b.dataset.mode; saveSettings(); syncAssessIntro(); } };
+$('aGo').onclick = startAssess;
+
+async function startAssess() {
+  enterFull();
+  await wake();
+  const rates = assessRates(), t = now(), steps = [];
+  let c = t + 60;
+  steps.push({ kind: 'rest', a: t, b: c });
+  rates.forEach((bpm, i) => {
+    const { tin, tout } = D.rateToTimes(bpm, settings.ratioIn);
+    steps.push({ kind: 'paced', bpm, tin, tout, a: c, b: c + 120 }); c += 120;
+    steps.push({ kind: 'rest', a: c, b: c + (i < rates.length - 1 ? 120 : 20), after: i }); c += i < rates.length - 1 ? 120 : 20;
+  });
+  beats = beats.filter(b => b.t > t - 5);
+  run = { kind: 'assess', tStart: t, steps, idx: 0, blocks: [], tEnd: c, lastPhase: '' };
+  $('aIntro').hidden = true; $('aDone').hidden = true; $('aRun').hidden = false;
+  run.loop = setInterval(assessFrame, 250);
+  simFree(); updateButtons(); requestAnimationFrame(assessFrame);
+}
+function assessFrame() {
+  if (run?.kind !== 'assess') return;
+  const t = now(); let st = run.steps[run.idx];
+  if (t >= st.b) {
+    if (st.kind === 'paced') {
+      const blk = D.scoreBlock(beats, st.a, st.b, st.tin, st.tout, acc);
+      run.blocks.push(blk ? { ...blk, bpm: st.bpm } : { bpm: st.bpm, rsa: null });
+      askComfort(run.blocks.length - 1, st.bpm);
+    }
+    run.idx++;
+    if (run.idx >= run.steps.length) { endAssess(false); return; }
+    st = run.steps[run.idx];
+    if (st.kind === 'paced') { run.pacer = { t0: st.a, tin: st.tin, tout: st.tout }; simPaced(st.tin, st.tout, st.a); }
+    else { run.pacer = null; simFree(); }
+  }
+  const nPaced = run.steps.filter(s => s.kind === 'paced').length, k = run.steps.slice(0, run.idx + 1).filter(s => s.kind === 'paced').length;
+  const prog = (t - run.tStart) / (run.tEnd - run.tStart);
+  $('barText').textContent = `Rate ${Math.max(k, 1)} of ${nPaced} · ${fmt(run.tEnd - t)} left`;
+  if (st.kind === 'paced') {
+    const p = (t - st.a) % (st.tin + st.tout), inhale = p < st.tin, ph = inhale ? 'In' : 'Out';
+    if (ph !== run.lastPhase) { run.lastPhase = ph; tone(inhale ? 523 : 392, inhale ? 1.2 : 1.6); }
+    setPhase('aPhase', ph); $('aCount').textContent = `${st.bpm.toFixed(2).replace(/0$/, '')} / min · ${fmt(st.b - t)}`;
+    $('aStep').textContent = `Rate ${k} of ${nPaced}: ${st.bpm.toFixed(2).replace(/0$/, '')} breaths / min`;
+    setRing('a', D.pacerVolume(t - st.a, st.tin, st.tout), prog);
+  } else {
+    run.lastPhase = '';
+    setPhase('aPhase', 'Rest'); $('aCount').textContent = `Breathe normally\n${fmt(st.b - t)}`;
+    $('aStep').textContent = k < nPaced ? `Rest, then rate ${k + 1} of ${nPaced}` : 'Last rest';
+    setRing('a', 0, prog);
+  }
+  if (typeof arguments[0] === 'number') requestAnimationFrame(assessFrame);
+}
+function askComfort(i, bpm) {
+  $('comfort').hidden = false; $('comfortQ').textContent = `How did ${bpm.toFixed(2).replace(/0$/, '')} / min feel?`;
+  $('comfort').querySelectorAll('button').forEach(b => {
+    b.setAttribute('aria-pressed', 'false');
+    b.onclick = () => { const blk = (run?.blocks || lastBlocks)[i]; if (blk) blk.comfort = b.dataset.c; $('comfort').hidden = true; if (!run) showAssessResult(lastBlocks, lastAssess); };
+  });
+}
+let lastBlocks = null, lastAssess = null;
+function endAssess(early) {
+  const r = run; clearInterval(r.loop); run = null; simFree(); sleepScreen(); updateButtons(); setRing('a', 0, 0);
+  $('aRun').hidden = true;
+  if (early || r.blocks.filter(b => b.rsa != null).length < 3) { leaveFull(); $('aIntro').hidden = false; $('comfort').hidden = true; return; }
+  tone(659, 2.4); setTimeout(() => tone(523, 2.8), 500);
+  lastBlocks = r.blocks; lastAssess = { id: `${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-a`, start: new Date(Date.now() - (now() - r.tStart) * 1000).toISOString(), beats: beats.filter(b => b.t >= r.tStart).map(b => [r1(b.t - r.tStart), b.rr, b.art ? 1 : 0]) };
+  showAssessResult(lastBlocks, lastAssess);
+}
+function showAssessResult(blocks, meta) {
+  const ranked = D.rankBlocks(blocks.map(b => ({ ...b })));
+  const best = ranked[0];
+  $('aDone').hidden = false;
+  const unrated = blocks.some(b => b.rsa != null && !b.comfort);
+  $('aVerdict').textContent = best ? `Your best rate today: ${best.bpm.toFixed(2).replace(/0$/, '')} breaths / min` : 'No usable rate — every rate was hard or the signal dropped';
+  const ph = (p, coh) => p == null || coh == null || coh < 0.4 ? '–' : Math.abs(p) <= 30 ? 'in step' : p < 0 ? `lags ${Math.round(-p)}°` : `leads ${Math.round(p)}°`;
+  $('aTable').innerHTML = `<tr><th>Rate</th><th>Swing per breath</th><th>Steady rhythm</th><th>Heart vs breath</th><th>You breathed</th><th>Felt</th></tr>` +
+    blocks.map(b => `<tr class="${best && b.bpm === best.bpm ? 'best' : ''}"><td>${b.bpm.toFixed(2).replace(/0$/, '')} / min</td><td>${b.rsa != null ? b.rsa.toFixed(1) + ' bpm' : '–'}</td><td>${b.coherence != null ? Math.round(b.coherence * 100) + '%' : '–'}</td><td>${ph(b.phase, b.coherence)}</td><td>${b.breathRate != null ? b.breathRate.toFixed(1) : '–'}</td><td>${b.comfort || (b.rsa != null ? '<i>rate it</i>' : '–')}${(b.artifacts || 0) > 0.05 ? ' · <i>noisy signal</i>' : ''}</td></tr>`).join('');
+  $('aWhy').textContent = (unrated ? 'Unrated rates count as OK. ' : '') +
+    'Ranked on: heart rate rising and falling in step with the breath, the biggest swing per breath, and one clean rhythm. Rates marked hard are left out. "You breathed" is measured from the chest strap; if it is far from the rate, the pacer was hard to follow.';
+  $('aUse').textContent = best ? `Use ${best.bpm.toFixed(2).replace(/0$/, '')} / min for practice` : 'Back';
+  $('aUse').onclick = async () => {
+    leaveFull();
+    if (best) { settings.bpm = best.bpm; saveSettings(); syncPractice(); }
+    if (meta && !meta.saved) {
+      meta.saved = true;
+      await store({ summary: { id: meta.id, type: 'assessment', device: SIM ? 'sim' : 'H10', start: meta.start, recommended: best?.bpm ?? null, ratioIn: settings.ratioIn,
+        blocks: blocks.map(b => ({ bpm: b.bpm, rsa: r1(b.rsa), coherence: r1(b.coherence * 100), phase: b.phase == null ? null : Math.round(b.phase), breathRate: r1(b.breathRate), comfort: b.comfort || null, artifactPct: r1((b.artifacts || 0) * 100) })) },
+        beats: meta.beats });
+      renderHistory();
+    }
+    $('aDone').hidden = true; $('aIntro').hidden = false;
+  };
+  if (!unrated) $('comfort').hidden = true;
+}
+$('aAgain').onclick = () => { leaveFull(); $('aDone').hidden = true; $('aIntro').hidden = false; };
+function renderHistory() {
+  const a = sessions.filter(s => s.type === 'assessment').slice(-8).reverse();
+  $('aHist').innerHTML = a.length ? `<tr><th>Date</th><th>Best rate</th><th>Swing at best</th></tr>` + a.map(s => {
+    const b = s.blocks?.find(x => x.bpm === s.recommended);
+    return `<tr><td>${esc(new Date(s.start).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))}</td><td>${esc(s.recommended)} / min</td><td>${esc(b?.rsa)} bpm</td></tr>`;
+  }).join('') : '<tr><td class="note">None yet.</td></tr>';
+}
+
+// ---------------- progress ----------------
+const DAY = 864e5;
+function tip(e, html) { const t = $('tip'); if (!html) { t.hidden = true; return; } t.innerHTML = html; t.hidden = false; t.style.left = Math.min(e.clientX + 12, innerWidth - t.offsetWidth - 8) + 'px'; t.style.top = (e.clientY - t.offsetHeight - 10) + 'px'; }
+
+// One-axis time chart: dots (+ optional 7-day line) per series, hover crosshair with every series' value.
+function timeChart({ title, series, unit, days = 90, lowerIsBetter = false, fmtY = v => v }) {
+  const fig = document.createElement('figure'); fig.className = 'pfig';
+  fig.innerHTML = `<figcaption>${title}</figcaption>`;
+  const all = series.flatMap(s => s.pts);
+  if (all.length < 2) { fig.insertAdjacentHTML('beforeend', `<div class="empty">Not enough data yet.</div>`); return fig; }
+  const W = 440, H = 170, L = 36, B = 20, T = 8, w = W - L - 8, h = H - B - T;
+  const t1 = Date.now(), t0 = t1 - days * DAY;
+  let lo = Math.min(...all.map(p => p.y)), hi = Math.max(...all.map(p => p.y)); const pad = (hi - lo) * 0.15 || 1; lo -= pad; hi += pad;
+  const X = t => L + (t - t0) / (t1 - t0) * w, Y = v => T + h - (v - lo) / (hi - lo) * h;
+  const step = niceStep((hi - lo) / 4);
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${title}">`;
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) svg += `<line class="grid" x1="${L}" x2="${W - 8}" y1="${Y(v)}" y2="${Y(v)}"/><text class="axis" x="${L - 6}" y="${Y(v) + 3}" text-anchor="end">${fmtY(+v.toFixed(2))}</text>`;
+  for (let d = 0; d <= days; d += days > 60 ? 30 : 7) { const t = t1 - d * DAY; svg += `<text class="axis" x="${X(t)}" y="${H - 4}" text-anchor="middle">${d ? new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : 'today'}</text>`; }
+  for (const s of series) {
+    const pts = s.pts.filter(p => p.x >= t0).sort((a, b) => a.x - b.x);
+    if (s.avg && pts.length > 3) {
+      const avg = pts.map(p => { const w7 = pts.filter(q => q.x > p.x - 7 * DAY && q.x <= p.x); return [p.x, w7.reduce((a, q) => a + q.y, 0) / w7.length]; });
+      svg += `<path d="${avg.map(([x, y], i) => `${i ? 'L' : 'M'}${X(x).toFixed(1)},${Y(y).toFixed(1)}`).join('')}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round"/>`;
+    }
+    for (const p of pts) svg += `<circle cx="${X(p.x).toFixed(1)}" cy="${Y(p.y).toFixed(1)}" r="${s.avg ? 2.5 : 4}" fill="${s.hollow ? 'var(--bone)' : s.color}" stroke="${s.color}" stroke-width="${s.hollow ? 1.5 : 0}" opacity="${s.avg ? .45 : 1}"/>`;
+  }
+  svg += `<line class="xh" x1="0" x2="0" y1="${T}" y2="${T + h}" stroke="var(--ink-soft)" stroke-dasharray="2 3" visibility="hidden"/>`;
+  svg += `<rect x="${L}" y="${T}" width="${w}" height="${h}" fill="transparent" class="hit"/></svg>`;
+  fig.insertAdjacentHTML('beforeend', svg);
+  if (series.length > 1) fig.insertAdjacentHTML('beforeend', `<div class="key">${series.map(s => `<span class="k" style="background:${s.hollow ? 'transparent' : s.color};border:${s.hollow ? `1.5px solid ${s.color}` : 0};width:9px;height:9px;border-radius:50%"></span>${s.name}`).join('')}</div>`);
+  const el = fig.querySelector('svg'), xh = el.querySelector('.xh');
+  el.querySelector('.hit').addEventListener('mousemove', e => {
+    const r = el.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * W, tx = t0 + (x - L) / w * (t1 - t0);
+    let near = null;
+    for (const s of series) for (const p of s.pts) if (!near || Math.abs(p.x - tx) < Math.abs(near.x - tx)) near = p;
+    if (!near || Math.abs(near.x - tx) > 4 * DAY) { xh.setAttribute('visibility', 'hidden'); tip(e, null); return; }
+    xh.setAttribute('x1', X(near.x)); xh.setAttribute('x2', X(near.x)); xh.setAttribute('visibility', 'visible');
+    const day = new Date(near.x).toDateString();
+    const rows = series.map(s => { const p = s.pts.find(q => new Date(q.x).toDateString() === day); return p ? `${s.name}: <b>${fmtY(r1(p.y))}${unit}</b>` : null; }).filter(Boolean);
+    tip(e, `${new Date(near.x).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}<br>${rows.join('<br>')}`);
+  });
+  el.querySelector('.hit').addEventListener('mouseleave', e => { xh.setAttribute('visibility', 'hidden'); tip(e, null); });
+  return fig;
+}
+function niceStep(x) { const p = 10 ** Math.floor(Math.log10(x || 1)), n = x / p; return (n < 1.5 ? 1 : n < 3 ? 2 : n < 7 ? 5 : 10) * p; }
+
+// Stacked weekly minutes: strap practice (heart colour) under Breathe-app pacer sessions (air colour).
+function weekChart(pr, pacer = []) {
+  const fig = document.createElement('figure'); fig.className = 'pfig';
+  fig.innerHTML = '<figcaption>Practice minutes per week</figcaption>' + (pacer.length
+    ? '<div class="key"><span class="k" style="background:var(--heart);width:10px;height:10px;border-radius:2px"></span>with the strap<span class="k" style="background:var(--air);width:10px;height:10px;border-radius:2px"></span>Breathe app</div>' : '');
+  const weeks = [], start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+  const mins = (list, a) => list.filter(s => { const t = Date.parse(s.start); return t >= a && t < a + 7 * DAY; }).reduce((x, s) => x + (s.pacedMin || 0), 0);
+  for (let i = 7; i >= 0; i--) { const a = start.getTime() - i * 7 * DAY, s1 = mins(pr, a), s2 = mins(pacer, a); weeks.push({ a, s1, s2, m: s1 + s2 }); }
+  const W = 440, H = 150, L = 36, B = 20, T = 8, w = W - L - 8, h = H - B - T, max = Math.max(70, ...weeks.map(x => x.m)), bw = w / weeks.length;
+  const Y = v => T + h - v / max * h;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Practice minutes per week">`;
+  for (const v of [0, 35, 70].filter(v => v <= max)) svg += `<line class="grid" x1="${L}" x2="${W - 8}" y1="${Y(v)}" y2="${Y(v)}"/><text class="axis" x="${L - 6}" y="${Y(v) + 3}" text-anchor="end">${v}</text>`;
+  weeks.forEach((x, i) => {
+    const bx = L + i * bw + 3, bh = h - (Y(x.m) - T);
+    const tip = `<title>${new Date(x.a).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}: ${Math.round(x.m)} min${x.s2 ? ` (${Math.round(x.s1)} with the strap, ${Math.round(x.s2)} Breathe app)` : ''}</title>`;
+    // Bottom segment square-topped when something sits on it; 2px surface gap between segments; rounded data end on top.
+    const top = (y0, y1, fill) => `<path d="M${bx},${y0}V${y1 + 4}q0,-4 4,-4h${bw - 14}q4,0 4,4V${y0}z" fill="${fill}">${tip}</path>`;
+    if (x.s1 > 0 && x.s2 > 0) svg += `<rect x="${bx}" y="${Y(x.s1)}" width="${bw - 6}" height="${T + h - Y(x.s1)}" fill="var(--heart)">${tip}</rect>` + top(Y(x.s1) - 2, Y(x.m), 'var(--air)');
+    else if (x.m > 0) svg += top(T + h, Y(x.m), x.s1 > 0 ? 'var(--heart)' : 'var(--air)');
+    svg += `<text class="axis" x="${bx + (bw - 6) / 2}" y="${H - 4}" text-anchor="middle">${i === weeks.length - 1 ? 'this wk' : new Date(x.a).toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' })}</text>`;
+    if (x.m > 0) svg += `<text class="axis" x="${bx + (bw - 6) / 2}" y="${Y(x.m) - 4}" text-anchor="middle">${Math.round(x.m)}</text>`;
+  });
+  svg += `<line x1="${L}" x2="${W - 8}" y1="${Y(70)}" y2="${Y(70)}" stroke="var(--brass)" stroke-dasharray="4 3"/><text class="axis" x="${W - 8}" y="${Y(70) - 4}" text-anchor="end">10 min a day</text></svg>`;
+  fig.insertAdjacentHTML('beforeend', svg);
+  return fig;
+}
+
+async function renderProgress() {
+  let sleep = [];
+  try { sleep = (await api('sleep?days=120')).rows || []; } catch { }
+  const pr = sessions.filter(s => s.type === 'practice' && (SIM || s.device !== 'sim'));
+  const pacer = sessions.filter(s => s.type === 'pacer');
+  const d = s => Date.parse(s.start), nd = r => Date.parse(r.date + 'T12:00:00');
+  const avg = (rows, k, from, to) => { const v = rows.filter(r => r.x >= from && r.x < to).map(r => r.y); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+  const nightBR = sleep.filter(r => r.resp_rate != null).map(r => ({ x: nd(r), y: r.resp_rate }));
+  const nightHRV = sleep.filter(r => r.hrv_rmssd != null).map(r => ({ x: nd(r), y: r.hrv_rmssd }));
+  const firstPractice = pr.length ? Math.min(...pr.map(d)) : null;
+  const card = (l, v, dd) => `<div class="card"><span class="l">${l}</span><span class="v">${v ?? '–'}</span><span class="d">${dd || ''}</span></div>`;
+  const t = Date.now(), wk = pr.concat(pacer).filter(s => d(s) > t - 7 * DAY);
+  const change = (rows, unit, dec = 1) => {
+    if (!firstPractice) return `30-night average`;
+    const before = avg(rows, 0, firstPractice - 30 * DAY, firstPractice), after = avg(rows, 0, Math.max(firstPractice, t - 30 * DAY), t);
+    if (before == null || after == null || t - firstPractice < 14 * DAY) return 'before practice: ' + (before != null ? before.toFixed(dec) + unit : '–');
+    const dlt = after - before; return `${Math.abs(dlt) < 0.05 ? 'held' : (dlt > 0 ? '+' : '−') + Math.abs(dlt).toFixed(dec) + unit} vs the 30 nights before practice`;
+  };
+  const anx = pr.filter(s => s.anxietyBefore != null && s.anxietyAfter != null);
+  $('cards').innerHTML =
+    card('Practice this week', `${Math.round(wk.reduce((a, s) => a + (s.pacedMin || 0), 0))} min`, `${wk.length} session${wk.length === 1 ? '' : 's'}`) +
+    card('Night breathing', avg(nightBR, 0, t - 30 * DAY, t)?.toFixed(1) + ' / min', change(nightBR, '/min')) +
+    card('Night HRV', avg(nightHRV, 0, t - 30 * DAY, t)?.toFixed(1) + ' ms', change(nightHRV, ' ms')) +
+    card('Anxiety, before → after', anx.length ? `${(anx.reduce((a, s) => a + s.anxietyBefore, 0) / anx.length).toFixed(1)} → ${(anx.reduce((a, s) => a + s.anxietyAfter, 0) / anx.length).toFixed(1)}` : null, anx.length ? `average of ${anx.length} session${anx.length === 1 ? "" : "s"}, 0–10` : 'rate it before and after a session');
+  const figs = $('figs'); figs.innerHTML = '';
+  figs.append(weekChart(pr, pacer));
+  figs.append(timeChart({ title: 'Breathing rate at night (lower is the goal)', unit: '/min', days: 120, series: [{ name: 'night', color: 'var(--air)', pts: nightBR, avg: true }] }));
+  figs.append(timeChart({ title: 'HRV at night (RMSSD, higher is the goal)', unit: ' ms', days: 120, series: [{ name: 'night', color: 'var(--heart)', pts: nightHRV, avg: true }] }));
+  figs.append(timeChart({ title: 'Resting breathing rate, the minute before practice (lower is the goal)', unit: '/min', series: [{ name: 'resting', color: 'var(--air)', pts: pr.filter(s => s.restBreath != null).map(s => ({ x: d(s), y: s.restBreath })) }] }));
+  figs.append(timeChart({ title: 'Resting HRV, the minute before practice', unit: ' ms', series: [{ name: 'resting', color: 'var(--heart)', pts: pr.filter(s => s.restRMSSD != null).map(s => ({ x: d(s), y: s.restRMSSD })) }] }));
+  figs.append(timeChart({ title: 'Heart-rate swing per breath during practice', unit: ' bpm', series: [{ name: 'swing', color: 'var(--heart)', pts: pr.filter(s => s.rsa != null).map(s => ({ x: d(s), y: s.rsa })) }] }));
+  figs.append(timeChart({ title: 'Anxiety before and after (0–10)', unit: '', series: [
+    { name: 'before', color: 'var(--heart)', hollow: true, pts: anx.map(s => ({ x: d(s), y: s.anxietyBefore })) },
+    { name: 'after', color: 'var(--air)', pts: anx.map(s => ({ x: d(s), y: s.anxietyAfter })) }] }));
+  figs.append(timeChart({ title: 'Focus after practice (0–10)', unit: '', series: [{ name: 'focus', color: 'var(--air)', pts: pr.filter(s => s.focusAfter != null).map(s => ({ x: d(s), y: s.focusAfter })) }] }));
+}
+
+// ---------------- tabs + boot ----------------
+document.querySelector('.tabs').onclick = e => {
+  const b = e.target.closest('button'); if (!b || b.disabled) return;
+  document.querySelectorAll('.tabs button').forEach(x => x.setAttribute('aria-selected', x === b));
+  document.querySelectorAll('.view').forEach(v => v.hidden = v.id !== 'view-' + b.dataset.view);
+  if (b.dataset.view === 'progress') renderProgress();
+};
+
+(async () => {
+  if (!SIM) { try { const s = await api('settings'); if (s && s.bpm) Object.assign(settings, s); } catch { } }
+  syncPractice(); updateButtons(); setRing('p', 0, 0);
+  try { sessions = await api('sessions'); } catch { sessions = []; }
+  renderHistory();
+  flush();
+  if (SIM) { $('strapText').textContent = 'Simulator — connect to start'; window.__bf = { get beats() { return beats; }, get run() { return run; }, get chest() { return chest; } }; }
+})();

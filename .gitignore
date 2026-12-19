@@ -1,0 +1,9 @@
+# Personal: settings, notes and recorded sessions for one machine
+local.json
+*.local.md
+deploy.sh
+biofeedback.service
+data/
+node_modules/
+__pycache__/
+*.pyc

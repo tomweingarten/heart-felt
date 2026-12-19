@@ -1,0 +1,148 @@
+/* House style: sunlit paper, deco display + mono. Spot colour for this page: teal. Chart pair validated (dataviz). */
+:root{
+  --bone:#f3ecdc; --well:#e8dec8; --ink:#1f2a44; --ink-soft:#4a5470; --line:#1f2a4426; --spot:#1a8590; --brass:#b8913f;
+  --heart:#cf5326; --air:#3d8f68; --air-fill:#3d8f6840;--air-none:#3d8f6808; --glow:#7fae95; --glow-max:.2;
+  --display:'Poiret One','Josefin Sans','Futura',sans-serif;
+  --mono:'IBM Plex Mono',ui-monospace,'SF Mono',Menlo,monospace;
+}
+@media (prefers-color-scheme: dark){:root{
+  --bone:#141b2d; --well:#1c2540; --ink:#ece4d2; --ink-soft:#a9b0c4; --line:#ece4d222; --spot:#4fb3bb; --brass:#cfa955;
+  --heart:#e0602f; --air:#3f9d70; --air-fill:#3f9d7048;--air-none:#3f9d7008; --glow:#5d8f78; --glow-max:.22; color-scheme:dark}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;min-height:100%}
+body{background:var(--bone);color:var(--ink);font-family:var(--mono);font-size:14px;padding:0 max(16px,env(safe-area-inset-left))}
+.wrap{zoom:var(--zoom,1);position:relative;z-index:1;max-width:900px;margin:0 auto;padding:18px 0 40px;display:flex;flex-direction:column;gap:18px}
+.glow{position:fixed;inset:0;background:var(--glow);opacity:0;pointer-events:none;z-index:0}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:10px}
+h1{font-family:var(--display);font-weight:400;font-size:30px;letter-spacing:.12em;text-transform:uppercase;margin:0}
+h2{font-family:var(--display);font-weight:400;font-size:22px;letter-spacing:.08em;margin:0}
+h2.sub{font-family:var(--mono);font-size:11px;font-weight:500;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-soft);border-top:1px solid var(--line);padding-top:14px;margin-top:8px}
+.strap{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--ink-soft)}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--line);display:inline-block}
+.dot[data-state="on"]{background:var(--air)} .dot[data-state="busy"]{background:var(--brass)}
+button{font-family:var(--mono);color:var(--ink)}
+.small,.seg button,.tog,.scale button{font-size:12px;background:transparent;border:1px solid var(--line);border-radius:2px;padding:7px 10px;cursor:pointer;font-variant-numeric:tabular-nums}
+.small.ghost{border-color:transparent;color:var(--ink-soft);text-decoration:underline}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+.seg button[aria-pressed="true"],.tog[aria-pressed="true"],.scale button[aria-pressed="true"]{background:var(--well);border-color:var(--spot)}
+.scale{display:flex;flex-wrap:wrap;gap:4px}
+.scale button{padding:6px 0;width:30px;text-align:center}
+button:focus-visible{outline:2px solid var(--spot);outline-offset:2px}
+button:disabled{opacity:.4;cursor:default}
+.go{font-size:15px;font-weight:500;letter-spacing:.16em;text-transform:uppercase;background:var(--ink);color:var(--bone);border:0;border-radius:2px;padding:15px;cursor:pointer;width:100%}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line)}
+.tabs button{background:none;border:0;border-bottom:2px solid transparent;padding:8px 12px;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-soft);cursor:pointer}
+.tabs button[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--spot)}
+.view{display:flex;flex-direction:column;gap:18px}
+.live{display:grid;grid-template-columns:minmax(200px,300px) 1fr;gap:20px;align-items:center}
+@media (max-width:680px){.live{grid-template-columns:1fr}.stage{max-width:260px;margin:0 auto}}
+.stage{position:relative;aspect-ratio:1;width:100%}
+.stage svg{width:100%;height:100%;display:block}
+.readout{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;pointer-events:none;text-align:center}
+.phase{font-family:var(--display);font-size:24px;letter-spacing:.16em;text-transform:uppercase}
+.count{font-size:12px;color:var(--ink-soft);letter-spacing:.08em;font-variant-numeric:tabular-nums;max-width:150px;white-space:pre-line}
+.fig{margin:0;display:flex;flex-direction:column;gap:6px;min-width:0}
+.fig figcaption{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-soft)}
+.fig canvas{width:100%;height:220px;display:block}
+.key{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--ink-soft)}
+.k{display:inline-block;width:16px;height:3px;margin-left:10px}
+.k:first-child{margin-left:0}
+.k.heart{background:var(--heart)} .k.air{background:var(--air-fill);height:10px} .k.chest{background:var(--air)}
+.nums{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:12px 0}
+@media (max-width:680px){.nums{grid-template-columns:repeat(2,1fr)}}
+.nums dt{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-soft)}
+.nums dd{margin:4px 0 0;font-size:22px;font-variant-numeric:tabular-nums}
+.nums dd small{font-size:12px;color:var(--ink-soft)}
+.block{display:flex;flex-direction:column;gap:14px}
+.spec{display:grid;grid-template-columns:auto 1fr;gap:12px 16px;align-items:center;font-size:12px;margin:0}
+.spec dt{letter-spacing:.12em;text-transform:uppercase;color:var(--ink-soft)}
+.spec dd{margin:0}
+.rate{display:flex;align-items:center;gap:10px;font-variant-numeric:tabular-nums}
+.result{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:0}
+.result dt{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-soft)}
+.result dd{margin:3px 0 0;font-size:18px;font-variant-numeric:tabular-nums}
+.note{font-style:italic;font-size:12px;color:var(--ink-soft);line-height:1.6;margin:0}
+.warn{border:1px solid var(--heart);padding:10px 12px;font-size:12px;line-height:1.6;margin:0}
+.ask{margin:0;font-size:13px}
+.row{display:flex;gap:12px;align-items:center}
+.row .go{flex:1}
+.tbl{border-collapse:collapse;font-size:12px;width:100%;font-variant-numeric:tabular-nums}
+.tbl th{font-weight:500;font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-soft);text-align:right;padding:6px 8px;border-bottom:1px solid var(--line)}
+.tbl td{text-align:right;padding:7px 8px;border-bottom:1px solid var(--line)}
+.tbl th:first-child,.tbl td:first-child{text-align:left}
+.tbl tr.best td{background:var(--well);font-weight:500}
+.tbl tr.best td:first-child{box-shadow:inset 3px 0 0 var(--spot)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+.card{border:1px solid var(--line);padding:12px;display:flex;flex-direction:column;gap:4px}
+.card .l{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-soft)}
+.card .v{font-size:24px;font-variant-numeric:tabular-nums}
+.card .d{font-size:12px;color:var(--ink-soft)}
+#figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:22px}
+.pfig{margin:0;display:flex;flex-direction:column;gap:6px}
+.pfig figcaption{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-soft)}
+.pfig svg{width:100%;height:auto;display:block;overflow:visible}
+.pfig .empty{font-size:12px;color:var(--ink-soft);font-style:italic;padding:30px 0;text-align:center;border:1px dashed var(--line)}
+.axis{font-family:var(--mono);font-size:10px;fill:var(--ink-soft)}
+.grid{stroke:var(--line);stroke-width:1}
+.tip{position:fixed;z-index:10;pointer-events:none;background:var(--ink);color:var(--bone);font-size:11px;padding:6px 8px;border-radius:2px;line-height:1.5;white-space:nowrap}
+@media (prefers-reduced-motion: reduce){#breath,#aBreath{transition:none!important}}
+.cue{margin:0;padding:10px 12px;border-left:3px solid var(--heart);background:color-mix(in srgb,var(--heart) 8%,transparent);font-size:14px}
+details summary{cursor:pointer;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-soft);padding:4px 0}
+details[open] summary{margin-bottom:12px}
+.bar{display:none}
+
+/* Before connecting there is nothing to chart: just the ring. The numbers row belongs to sessions. */
+body:not(.running) .nums{display:none}
+body:not(.running):not([data-strap="on"]) #view-practice .fig{display:none}
+body:not(.running):not([data-strap="on"]) #view-practice .live{grid-template-columns:minmax(200px,300px);justify-content:center}
+
+/* ---- Session: the ring in the centre, the heart line under it, nothing else. Sized from window height. ---- */
+.running{overflow:hidden;padding:0}
+.running .wrap{zoom:1;max-width:none;padding:0;gap:0}
+.running .tabs,.running .note,.running .warn,.running h1,.running .fig figcaption,.running .key,.running h2.sub,.running #aHist{display:none}
+.running header{position:fixed;top:3dvh;left:0;right:0;border:0;padding:0;justify-content:center;z-index:3}
+.running .strap{font-size:max(14px,1.7dvh)}
+.running[data-strap="on"] header{display:none}
+.running .live{--ring:min(62dvh,88vw);--line-h:22dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4dvh;height:100dvh}
+.running .stage{width:var(--ring);max-width:none;margin:0;flex:none}
+.running .phase{font-size:calc(var(--ring)*.1)}
+.running .count{font-size:calc(var(--ring)*.032);max-width:calc(var(--ring)*.3)}
+.running .fig{width:min(150dvh,92vw)}
+.running .fig canvas{height:var(--line-h)}
+.running[data-show="breath"] .live{--ring:min(82dvh,92vw)}
+.running[data-show="breath"] .fig{display:none}
+.running:not([data-show="all"]) .nums{display:none}
+.running[data-show="all"] .live{--ring:min(54dvh,88vw);--line-h:18dvh;height:86dvh}
+.running[data-show="all"] .nums{width:min(150dvh,92vw);margin:0 auto;border-bottom:0;padding:1.5dvh 0}
+.running .nums dt{font-size:max(10px,1.1dvh)}
+.running .nums dd{font-size:max(20px,2.8dvh)}
+.running .nums dd small{font-size:max(12px,1.4dvh)}
+.running .cue,.running #comfort{position:fixed;left:50%;transform:translateX(-50%);z-index:2;font-size:max(14px,2dvh);width:max-content;max-width:92vw}
+.running .cue{top:3dvh;background:var(--well);padding:1.2dvh 2dvh}
+.running #comfort{bottom:7dvh;align-items:center;gap:2dvh}
+.running #comfort .ask,.running #comfort button{font-size:max(14px,2dvh)}
+.running #comfort button{padding:1.4dvh 2.4dvh}
+.running:has(#comfort:not([hidden])) #aRun .fig{visibility:hidden}
+.running .bar{display:flex;position:fixed;right:3dvh;bottom:3dvh;z-index:3;align-items:center;gap:12px;font-size:max(13px,1.5dvh);color:var(--ink-soft);font-variant-numeric:tabular-nums;transition:opacity .4s}
+.running .bar button{font-size:inherit;background:var(--bone)}
+.running.idle{cursor:none}
+.running.idle .bar:not(:focus-within){opacity:0}
+@media (max-width:900px){.running .bar{right:0;left:0;bottom:1dvh;justify-content:center}}
+
+/* Letter-spacing adds a gap after the last letter too; match it on the left so centred words sit on centre. */
+.phase{padding-left:.16em} .count{padding-left:.08em} .go{padding-left:calc(15px + .16em)}
+.count:empty{display:none}
+
+/* Quiet visuals */
+.petals circle{stroke:var(--spot);stroke-width:.55;opacity:.5}
+.feel{display:none}
+.running .fig{position:relative}
+.running .live{animation:arrive 1.6s ease-out}
+@keyframes arrive{from{opacity:0}}
+.running #chart,.running .nums{transition:opacity 3s ease-in-out}
+.running[data-feel="on"] #chart,.running[data-feel="on"] .nums{opacity:0}
+.running .feel{display:grid;place-items:center;position:absolute;inset:0;margin:0;opacity:0;transition:opacity 3s ease-in-out;text-align:center;font-size:max(15px,2.1dvh);line-height:1.6;color:var(--ink-soft)}
+.running[data-feel="on"] .feel{opacity:1}
+.running[data-show="all"] .count{min-height:1.4em}
+@media (prefers-reduced-motion: reduce){.running .live{animation:none}}
