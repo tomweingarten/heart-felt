@@ -26,6 +26,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.click('#length button[data-min="5"]');
   await page.click('#anxBefore button:nth-child(7)');           // 6
   await page.screenshot({ path: `${out}/1-ready.png` });
+  await page.waitForFunction(() => document.getElementById('go').textContent === 'Begin', { timeout: 15000 });
   await page.click('#go');
   await page.waitForFunction(() => window.__bf.run?.pacer && performance.now() / 1000 > window.__bf.run.tPaced + 75, { timeout: 30000 });
   if (!await page.evaluate(() => !!window.__bf.chest)) errors.push('no breath line during practice');
@@ -71,14 +72,18 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   page = await open(20);
   await page.click('#connect'); await sleep(300);
   await page.click('.tabs button[data-view="assess"]');
+  await page.waitForFunction(() => !document.getElementById('aGo').disabled, { timeout: 15000 });   // Begin waits for real heartbeats
   await page.click('#aGo');
   const answers = ['easy', 'ok', 'ok', 'easy', 'hard'];
   for (let i = 0; i < 5; i++) {
     await page.waitForSelector('#comfort:not([hidden])', { timeout: 60000 });
+    if (await page.evaluate(() => getComputedStyle(document.querySelector('#aRun .fig')).visibility) !== 'hidden') errors.push('heart line visible during the rate test');
     if (i === 1) await page.screenshot({ path: `${out}/4-assess.png` });
     await page.click(`#comfort button[data-c="${answers[i]}"]`);
   }
   await page.waitForSelector('#aDone:not([hidden])', { timeout: 60000 });
+  await page.waitForFunction(async () => (await (await fetch('api/sessions')).json()).some(s => s.type === 'assessment'), { timeout: 5000 })
+    .catch(() => errors.push('finished test was not saved before leaving the results'));
   await page.screenshot({ path: `${out}/5-assess-result.png` });
   console.log('assessment:', await page.evaluate(() => document.getElementById('aVerdict').textContent));
   console.log(await page.evaluate(() => document.getElementById('aTable').innerText));

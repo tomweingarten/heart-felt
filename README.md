@@ -43,6 +43,7 @@ Two things learned from a real strap:
 
 ```sh
 node test/dsp.test.mjs                      # signal processing against known answers
+node test/h10.test.mjs                      # strap connection against a scripted fake Bluetooth device
 npm install --no-save puppeteer-core        # once, for the browser test
 mkdir -p /tmp/shots && BIOFEEDBACK_PORT=8095 BIOFEEDBACK_DATA=/tmp/hf-test python3 server.py &
 CHROME=/usr/bin/google-chrome node test/e2e.cjs http://127.0.0.1:8095/ /tmp/shots

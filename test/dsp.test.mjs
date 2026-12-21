@@ -137,8 +137,22 @@ const ok = (cond, msg) => { console.log((cond ? 'PASS ' : 'FAIL ') + msg); if (!
   blocks[3].comfort = 'hard'; blocks[2].comfort = 'hard';
   const r2 = D.rankBlocks(blocks);
   ok(r2.every(b => b.bpm !== 5.0 && b.bpm !== 5.5), 'assessment: "hard" rates excluded');
+  const mk = (bpm, rsa, phase, comfort) => ({ bpm, rsa, phase, comfort, lfPower: rsa, lfPeaks: 1, coherence: .9 });
+  ok(D.rankBlocks([mk(5.5, 19, 5, 'easy'), mk(5, 20, 8, 'ok'), mk(4.5, 10, 40, 'easy')])[0].bpm === 5.5, 'assessment: the easier of two close rates wins');
+  ok(D.rankBlocks([mk(5.5, 12, 30, 'easy'), mk(5, 20, 8, 'ok')])[0].bpm === 5, 'assessment: an easy rate with a much smaller swing does not win');
+  const gap = beats.filter(b => b.t < 60 || b.t > 90);
+  ok(D.scoreBlock(gap, 0, 120, 4, 6, null) === null, 'assessment: a block with the signal lost for 30 s is not scored');
+  ok(D.pooledRate([5, 5.5]) === 5.25 && D.pooledRate([6, 5, 5.25]) === 5.25 && D.pooledRate([5]) === 5 && D.pooledRate([]) === null, 'pooled rate is the median of the tests');
 }
 
+
+// One misread beat while the cleaner warms up must not leave HR doubled or halved.
+for (const [name, first] of [['extra', [900, 900, 450, 450]], ['missed', [900, 900, 1800]]]) {
+  const c = new D.RRCleaner(), o = [];
+  for (const r of first.concat(Array.from({ length: 80 }, (_, i) => 900 + 90 * Math.sin(i / 11 * 2 * Math.PI)))) o.push(...c.push(r));
+  const l = o.slice(-40);
+  ok(l.every(b => b.rr > 780 && b.rr < 1020 && !b.art), `cleaner recovers from an ${name} beat during warm-up`);
+}
 
 // 8. H10 delta-compressed ACC frame decodes to the samples it encodes.
 {

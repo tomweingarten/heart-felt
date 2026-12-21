@@ -71,6 +71,7 @@ button:disabled{opacity:.4;cursor:default}
 .tbl th{font-weight:500;font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-soft);text-align:right;padding:6px 8px;border-bottom:1px solid var(--line)}
 .tbl td{text-align:right;padding:7px 8px;border-bottom:1px solid var(--line)}
 .tbl th:first-child,.tbl td:first-child{text-align:left}
+.rateit{display:inline-flex;gap:4px}
 .tbl tr.best td{background:var(--well);font-weight:500}
 .tbl tr.best td:first-child{box-shadow:inset 3px 0 0 var(--spot)}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
@@ -113,6 +114,7 @@ body:not(.running):not([data-strap="on"]) #view-practice .live{grid-template-col
 .running[data-show="breath"] .live{--ring:min(82dvh,92vw)}
 .running[data-show="breath"] .fig{display:none}
 .running:not([data-show="all"]) .nums{display:none}
+.running[data-show="test"] .fig{visibility:hidden}   /* Find my rate: no heart line to chase; the space stays so nothing moves */
 .running[data-show="all"] .live{--ring:min(54dvh,88vw);--line-h:18dvh;height:86dvh}
 .running[data-show="all"] .nums{width:min(150dvh,92vw);margin:0 auto;border-bottom:0;padding:1.5dvh 0}
 .running .nums dt{font-size:max(10px,1.1dvh)}

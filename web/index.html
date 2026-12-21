@@ -31,6 +31,7 @@
     <button type="button" role="tab" data-view="progress" aria-selected="false">Progress</button>
   </nav>
 
+  <p class="cue" id="noBeat" role="alert" hidden>No heartbeats from the strap. Wet the pads and check it is snug; it reconnects by itself.</p>
   <p class="warn" id="noBt" hidden>This browser can't reach Bluetooth. Use Chrome on a desktop or Chromebook, or the Bluefy browser on iPhone. On Linux, enable <code>chrome://flags/#enable-experimental-web-platform-features</code>.</p>
 
   <!-- ============ PRACTICE ============ -->
@@ -75,6 +76,7 @@
         <dt>Anxious now?</dt>
         <dd class="scale" id="anxBefore"></dd>
       </dl>
+      <p class="note" id="rateHint" hidden><span></span> <button class="small ghost" type="button">Find my rate</button></p>
       <button class="go" id="go" type="button">Begin</button>
       <details id="opts">
         <summary>Settings</summary>
@@ -112,16 +114,16 @@
     </div>
 
     <div id="after" class="block" hidden>
-      <dl class="result" id="result"></dl>
       <dl class="spec">
         <dt>Anxious now?</dt><dd class="scale" id="anxAfter"></dd>
         <dt>Focused now?</dt><dd class="scale" id="focusAfter"></dd>
       </dl>
+      <dl class="result" id="result"></dl>
       <button class="go" id="save" type="button">Save</button>
       <button class="small ghost" id="discard" type="button">Discard</button>
     </div>
 
-    <p class="note">In through the nose, out through gently pursed lips. Small, quiet breaths: if you feel dizzy or tingly, breathe smaller. Tongue on the roof of the mouth, teeth apart.</p>
+    <p class="note">Follow the breath and let your heart rate do what it does; don't try to steer it. In through the nose, out through gently pursed lips. Small, quiet breaths: if you feel dizzy or tingly, breathe smaller. Tongue on the roof of the mouth, teeth apart.</p>
   </section>
 
   <!-- ============ FIND MY RATE ============ -->
@@ -136,7 +138,8 @@
         <dt>Rates</dt><dd id="aRates"></dd>
         <dt>Takes</dt><dd id="aTakes"></dd>
       </dl>
-      <p class="note">Two minutes at each rate, with two minutes of normal breathing in between. Sit still; rate how each one felt during the rest. Do this 2–3 times on different days in the first week — the best rate moves around.</p>
+      <p class="note">Two minutes at each rate, with two minutes of normal breathing in between. Sit still and follow the breath with small, quiet breaths, in through the nose, out through gently pursed lips. Your heart rate stays hidden until the end so you don't try to steer it. Rate how each one felt during the rest. Do this 2–3 times on different days in the first week: the best rate moves around.</p>
+      <p class="warn" id="aFail" hidden></p>
       <button class="go" id="aGo" type="button">Begin</button>
     </div>
 

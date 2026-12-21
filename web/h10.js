@@ -13,12 +13,22 @@ const PMD_DATA = 'fb005c82-02e7-f387-1cad-8acd2d8df0c8';
 const ACC_START = new Uint8Array([0x02, 0x02, 0x00, 0x01, 0x19, 0x00, 0x01, 0x01, 0x10, 0x00, 0x02, 0x01, 0x08, 0x00]);
 const ACC_HZ = 25;
 
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 export const bluetoothAvailable = () => !!navigator.bluetooth;
 
+// Timings (ms). Tests shrink them.
+export const H10_TIMING = { firstBeat: 8000, stall: 8000, watch: 2000, retry: 1500 };
+
+// "Connected" means heartbeats are arriving, not that Bluetooth says the link is up: on 2026-12-20 a link closed by an
+// earlier failed try left the page saying connected for a whole 19-minute test with no data. So:
+//   * a connection counts only once the first heart-rate notification has arrived (else that try failed);
+//   * disconnect events are ignored while a connect or reconnect is already in progress (one loop at a time);
+//   * a watchdog treats a connected strap that has gone quiet as lost and reconnects it.
 export class H10 {
   constructor({ onBeat, onAcc, onStatus }) {
     Object.assign(this, { onBeat, onAcc, onStatus });
     this.device = null; this._resetClocks(); this.wantConnected = false; this.battery = null;
+    this.busy = false; this.lastData = 0; this.watch = null;
   }
   _resetClocks() { this.rrSum = 0; this.accT = null; this.beatClock = new ArrivalClock(); this.accClock = new ArrivalClock(); }
   now() { return performance.now() / 1000; }
@@ -28,17 +38,32 @@ export class H10 {
       filters: [{ namePrefix: 'Polar' }],
       optionalServices: ['heart_rate', 'battery_service', PMD_SERVICE],
     });
-    this.device.ongattserverdisconnected = () => this._lost();
-    this.wantConnected = true;
-    await this._open();
+    this.device.ongattserverdisconnected = () => { if (!this.busy) this._lost(); };
+    this.wantConnected = true; this.busy = true;
+    try {
+      // The first GATT connect often fails on Linux/ChromeOS ("Connection attempt failed"), so try a few times.
+      for (let i = 1; ; i++) {
+        try { await this._open(); break; }
+        catch (e) {
+          this._close();
+          if (i === 4 || !this.wantConnected) { this.wantConnected = false; throw e; }
+          this.onStatus?.(`Connecting… (try ${i + 1} of 4)`, 'busy');
+          await sleep(H10_TIMING.retry * i);       // long enough for the old link to finish closing
+        }
+      }
+    } finally { this.busy = false; }
+    this._startWatch();
   }
+
+  _close() { try { this.device?.gatt.disconnect(); } catch { } }
 
   async _open() {
     this.onStatus?.('Connecting…', 'busy');
     const server = await this.device.gatt.connect();
     this._resetClocks();
+    let first; const beat = new Promise(r => { first = r; });
     const hr = await (await server.getPrimaryService('heart_rate')).getCharacteristic('heart_rate_measurement');
-    hr.oncharacteristicvaluechanged = e => this._hr(e.target.value);   // property, not addEventListener: reconnects must not stack handlers
+    hr.oncharacteristicvaluechanged = e => { this.lastData = this.now(); first(); this._hr(e.target.value); };   // property: reconnects must not stack handlers
     await hr.startNotifications();
     try {
       const b = await (await server.getPrimaryService('battery_service')).getCharacteristic('battery_level');
@@ -59,20 +84,38 @@ export class H10 {
       if (r && r.byteLength >= 4 && r.getUint8(0) === 0xF0 && r.getUint8(3) !== 0) throw new Error(`PMD start refused, status ${r.getUint8(3)}`);
       this.acc = true;
     } catch (e) { console.warn('H10 accelerometer unavailable', e); }
+    this.onStatus?.('Waiting for heartbeats…', 'busy');
+    const ok = await Promise.race([beat.then(() => true), sleep(H10_TIMING.firstBeat).then(() => false)]);
+    if (!ok || !this.device.gatt.connected) throw new Error(ok ? 'connection dropped during setup' : 'no heartbeats from the strap: wet the pads and check it is snug');
     this.onStatus?.(`${this.device.name}${this.battery != null ? ` · battery ${this.battery}%` : ''}`, 'on');
+  }
+
+  _startWatch() {
+    clearInterval(this.watch);
+    this.watch = setInterval(() => {
+      if (!this.wantConnected) { clearInterval(this.watch); return; }
+      if (!this.busy && this.now() - this.lastData > H10_TIMING.stall / 1000) this._lost();
+    }, H10_TIMING.watch);
   }
 
   async _lost() {
     if (!this.wantConnected) { this.onStatus?.('Disconnected', 'off'); return; }
-    for (let i = 1; i <= 5 && this.wantConnected; i++) {
-      this.onStatus?.(`Signal lost — reconnecting (${i}/5)`, 'busy');
-      await new Promise(r => setTimeout(r, 1500 * i));
-      try { await this._open(); return; } catch { /* retry */ }
-    }
-    this.onStatus?.('Strap lost. Wet the pads, check it is snug, then reconnect.', 'off');
+    if (this.busy) return;                         // a connect or reconnect is already running
+    this.busy = true;
+    try {
+      for (let i = 1; i <= 5 && this.wantConnected; i++) {
+        this.onStatus?.(`Signal lost — reconnecting (${i}/5)`, 'busy');
+        this._close();
+        await sleep(H10_TIMING.retry * i);
+        if (!this.wantConnected) break;
+        try { await this._open(); return; } catch { /* retry */ }
+      }
+      if (this.wantConnected) { this.wantConnected = false; this._close(); this.onStatus?.('Strap lost. Wet the pads, check it is snug, then reconnect.', 'off'); }
+      else this.onStatus?.('Disconnected', 'off');
+    } finally { this.busy = false; }
   }
 
-  disconnect() { this.wantConnected = false; try { this.device?.gatt.disconnect(); } catch { } }
+  disconnect() { this.wantConnected = false; clearInterval(this.watch); this._close(); this.onStatus?.('Disconnected', 'off'); }
 
   // Heart Rate Measurement (Bluetooth SIG): flags, HR (u8/u16), [energy u16], RR u16 * n (1/1024 s).
   _hr(v) {

@@ -21,10 +21,16 @@ export const COH_WINDOW = 64;      // s, McCraty & Shaffer 2015
 //       otherwise                                                   -> replaced by the previous beat
 // Every corrected beat is flagged art:true so the session can report its artifact rate.
 export class RRCleaner {
-  constructor() { this.prev = null; this.diffs = []; this.held = null; this.warm = 0; }
+  constructor() { this.prev = null; this.diffs = []; this.held = null; this.warm = 0; this.fixes = 0; }
   typicalChange() {                                   // median |successive change| of recent beats, ms
     const a = [...this.diffs].sort((x, y) => x - y);
     return a.length ? a[a.length >> 1] : 0;
+  }
+  // Splitting or merging three times in a row means the reference beat is wrong (a misread beat while warming up),
+  // not the strap: without this, HR would stay doubled or halved for the whole session.
+  relock(rr) {
+    if (++this.fixes < 3) return false;
+    this.fixes = 0; this.diffs = []; this.rejects = []; this.prev = rr; return true;
   }
   accept(rr) {
     if (this.prev != null) { this.diffs.push(Math.abs(rr - this.prev)); if (this.diffs.length > 21) this.diffs.shift(); }
@@ -37,9 +43,11 @@ export class RRCleaner {
     if (this.held !== null) {
       const h = this.held, p = this.prev; this.held = null;
       if (h < p) {                                    // short: was it an extra beat?
-        if (Math.abs(h + rr - p) / p < 0.2) { out.push({ rr: h + rr, art: true }); this.accept(h + rr); return out; }
+        if (Math.abs(h + rr - p) / p < 0.2) {
+          if (this.relock(rr)) return [{ rr: h, art: false }, { rr, art: false }];
+          out.push({ rr: h + rr, art: true }); this.accept(h + rr); return out; }
       } else if (rr >= h * 0.8 && rr <= h * 1.4) {    // long: the heart really did slow down
-        this.rejects = []; this.accept(h); this.accept(rr);
+        this.rejects = []; this.fixes = 0; this.accept(h); this.accept(rr);
         return [{ rr: h, art: false }, { rr, art: false }];
       }
       out.push(...this._classify(h));
@@ -53,6 +61,7 @@ export class RRCleaner {
   _classify(rr) {
     const p = this.prev;
     if (rr > p * 1.6 && Math.abs(rr - 2 * p) / p < 0.35) {
+      if (this.relock(rr)) return [{ rr, art: false }];
       this.accept(rr / 2); this.accept(rr / 2);
       return [{ rr: rr / 2, art: true }, { rr: rr / 2, art: true }];
     }
@@ -66,7 +75,7 @@ export class RRCleaner {
       }
       return [{ rr: p, art: true }];
     }
-    this.rejects = [];
+    this.rejects = []; this.fixes = 0;
     this.accept(rr); return [{ rr, art: false }];
   }
 }
@@ -324,18 +333,22 @@ export function scoreBlock(beats, blockStart, blockEnd, tin, tout, acc) {
   const t0 = blockStart + 30, t1 = blockEnd;
   const inWin = beats.filter(b => b.t >= t0 && b.t <= t1);
   const hr = hrSeries(beats, t0, t1);
-  if (!hr) return null;
+  // Signal lost for part of the block: the series would be a straight line across the gap, so don't score it.
+  if (!hr || inWin.reduce((a, b) => a + b.rr / 1000, 0) < 0.9 * (t1 - t0)) return null;
   const f = 1 / (tin + tout);
   const vol = Float64Array.from({ length: hr.length }, (_, i) => pacerVolume(t0 - blockStart + i / FS, tin, tout));
   let ref = vol, breathRate = null;
   const br = acc ? breathing(acc, t0, t1) : null;
-  if (br) { ref = alignSign(br.series, vol); breathRate = br.rate; }
+  if (br) breathRate = br.rate;
+  // Compare the heart with the chest only when the chest signal is clearly the paced breath; otherwise with the pacer.
+  const chestOk = br && breathShare(detrend(br.series), FS).share >= 0.5 && Math.abs(br.rate - 60 * f) <= 0.75;
+  if (chestOk) ref = alignSign(br.series, vol);
   const coh = coherence(hr);
   return {
     bpm: 60 / (tin + tout), tin, tout,
     rsa: rsaAmplitude(hr, t0 - blockStart, tin, tout),
     phase: phaseAt(hr, ref, f),              // HR vs breathing (0 deg = in phase = resonance)
-    phaseSource: br ? 'chest' : 'pacer',
+    phaseSource: chestOk ? 'chest' : 'pacer',
     coherence: coh && coh.fraction, peakHz: coh && coh.peakHz, lfPower: coh && coh.lfPower, lfPeaks: coh && coh.lfPeaks,
     breathRate, meanHR: meanHR(inWin), artifacts: inWin.filter(b => b.art).length / Math.max(inWin.length, 1),
   };
@@ -343,6 +356,7 @@ export function scoreBlock(beats, blockStart, blockEnd, tin, tout, acc) {
 
 // Rank blocks Shaffer & Meehan style: each criterion ranks the rates, ranks are summed, lowest total wins.
 // Criteria: phase closest to 0, biggest HR swing, biggest LF power, one clean LF peak. Rates rated "hard" are excluded.
+// When the winner wasn't rated easy and an easy rate is close behind (swing within 10 %, score within 2), the easy one wins.
 export function rankBlocks(blocks) {
   const ok = blocks.filter(b => b && b.comfort !== 'hard' && b.rsa != null);
   if (!ok.length) return [];
@@ -355,7 +369,16 @@ export function rankBlocks(blocks) {
   rank('rsa', (a, b) => b.rsa - a.rsa);
   rank('lf', (a, b) => (b.lfPower || 0) - (a.lfPower || 0));
   rank('peaks', (a, b) => (a.lfPeaks === 1 ? 0 : 1) - (b.lfPeaks === 1 ? 0 : 1) || b.coherence - a.coherence);
-  return [...ok].sort((a, b) => a._r - b._r || b.rsa - a.rsa).map(({ _r, ...b }) => ({ ...b, score: _r }));
+  const out = [...ok].sort((a, b) => a._r - b._r || b.rsa - a.rsa).map(({ _r, ...b }) => ({ ...b, score: _r })), w = out[0];
+  const i = w.comfort === 'easy' ? -1 : out.findIndex(b => b.comfort === 'easy' && b.rsa >= 0.9 * w.rsa && b.score - w.score <= 2);
+  if (i > 0) out.unshift(...out.splice(i, 1));
+  return out;
+}
+
+// One test is noisy, so the practice rate comes from several: the median of their best rates, to the nearest 0.25.
+export function pooledRate(rates) {
+  const r = rates.filter(x => x != null).sort((a, b) => a - b), n = r.length;
+  return n ? Math.round((r[(n - 1) >> 1] + r[n >> 1]) / 2 * 4) / 4 : null;
 }
 
 // Split a breathing rate into in/out seconds with a 40:60 ratio (gentle longer exhale), rounded to 0.1 s.
