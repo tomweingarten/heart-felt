@@ -90,6 +90,46 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.click('#aUse'); await sleep(800);
   console.log('rate now:', await page.evaluate(() => document.getElementById('rateText').textContent));
 
+  // ---- practice with a minute of lost signal, then Discard; then a session recovered from a closed tab ----
+  const text = id => page.evaluate(i => document.getElementById(i).textContent, id);
+  const practice = async drop => {
+    if (await page.evaluate(() => document.body.dataset.strap !== 'on')) await page.click('#connect');
+    await page.click('#anxBefore button:nth-child(7)');
+    await page.evaluate(() => document.querySelector('#length button[data-min="5"]').click());
+    await page.waitForFunction(() => document.getElementById('go').textContent === 'Begin', { timeout: 15000 });
+    await page.click('#go');
+    await page.waitForFunction(() => window.__bf.run && performance.now() / 1000 > window.__bf.run.tPaced + 200, { timeout: 40000 });
+    if (drop) await page.evaluate(() => { const b = window.__bf.beats, p = window.__bf.run.tPaced, i = b.findIndex(x => x.t > p + 100), j = b.findIndex(x => x.t > p + 160); b.splice(i, j - i); });
+    await page.evaluate(() => document.getElementById('stop').click());
+    await page.waitForSelector('#after:not([hidden])');
+  };
+  page = await open(10); await practice(true);   // much faster and the simulated beats come in batches over 3 s apart: a gap
+  const lostText = await page.evaluate(() => document.getElementById('result').innerText.replace(/\n/g, ' '));
+  console.log('with a dropout:', lostText);
+  if (!/steady rhythm/i.test(lostText) || !/signal lost (59|6[0-3]) s/i.test(lostText)) errors.push('dropout not reported');
+  await page.click('#discard');
+  if (await page.evaluate(() => document.getElementById('anxBefore').dataset.v !== '' || JSON.parse(localStorage.getItem('bf-pending') || '[]').length)) errors.push('Discard left the anxiety answer or the session behind');
+  await practice(false);
+  const lostId = await page.evaluate(() => JSON.parse(localStorage.getItem('bf-pending'))[0].summary.id);
+  page = await open(1);
+  if (!await page.evaluate(async id => (await (await fetch('api/sessions')).json()).some(s => s.id === id) && !JSON.parse(localStorage.getItem('bf-pending')).length, lostId)) errors.push('session from a closed tab not recovered');
+
+  // ---- rate test stopped early: after one rate it says why, after three it gives a result ----
+  for (const n of [1, 3]) {
+    page = await open(20);
+    await page.click('#connect'); await page.click('.tabs button[data-view="assess"]');
+    await page.waitForFunction(() => !document.getElementById('aGo').disabled, { timeout: 15000 });
+    await page.click('#aGo');
+    await page.waitForFunction(k => window.__bf.run.blocks.length === k, { timeout: 60000 }, n);
+    await page.evaluate(() => document.getElementById('stop').click()); await sleep(500);
+    const done = await page.evaluate(() => !document.getElementById('aDone').hidden);
+    console.log(`stopped after ${n}:`, await text(done ? 'aVerdict' : 'aFail'), done ? await text('aWhy') : '', '|', await text('aUse'));
+    if (done !== (n === 3)) errors.push(`early stop after ${n} rates: wrong screen`);
+    if (n === 3) { await page.screenshot({ path: `${out}/8-stopped-early.png` }); await page.click('#aAgain'); await sleep(500); }
+    const saved = await page.evaluate(async () => (await (await fetch('api/sessions')).json()).pop());
+    if (saved.type !== (n === 3 ? 'assessment' : 'assessment-incomplete') || saved.blocks.length !== n || (n === 3 && !saved.partial)) errors.push(`early stop after ${n} rates not saved properly`);
+  }
+
   // ---- progress, light and dark ----
   for (const dark of [false, true]) {
     page = await open(1, dark);

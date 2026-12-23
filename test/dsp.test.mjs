@@ -194,6 +194,40 @@ for (const [name, first] of [['extra', [900, 900, 450, 450]], ['missed', [900, 9
   ok([5, 10, 15].every(m => on(m)[1] >= 30), 'feel it first: always time to look afterwards');
 }
 
+// Air per minute: one fidget or a turn of the body in the resting minute must not change the ratio much.
+{
+  const chest = (rate, amp, { dir = [1, 0, 0], fidget = 0, restless = false } = {}) => {
+    let s = 11; const r = () => (s = (s * 16807) % 2147483647) / 2147483647 - 0.5, o = [];
+    for (let t = 0; t < 60; t += 0.04) {
+      let v = amp * Math.sin(2 * Math.PI * rate / 60 * t);
+      if (fidget && t > 25 && t < 29) v += fidget * Math.sin(Math.PI * (t - 25) / 4);
+      if (restless) v += 60 * Math.sin(t * t / 9) * (Math.sin(t / 3) > 0 ? 1 : 0);
+      o.push({ t, x: v * dir[0] + r(), y: v * dir[1] + r(), z: v * dir[2] + r() });
+    }
+    return D.breathing(o, 10, 60);
+  };
+  const over = chest(5.5, 40), still = chest(12, 10), want = 5.5 * 40 / 120;
+  const near = (rest, name) => { const q = D.ventRatio(over, rest.vent); ok(rest.steady && Math.abs(q / want - 1) < 0.15, `air vs rest: ${name} ${q.toFixed(2)} ~ ${want.toFixed(2)}`); };
+  near(still, 'still'); near(chest(12, 10, { fidget: 40 }), 'one fidget at rest'); near(chest(12, 10, { dir: [.6, .64, .48] }), 'body turned');
+  near(chest(18, 6.67), 'fast rest breathing');
+  ok(!chest(12, 10, { restless: true }).steady, 'air vs rest: a restless minute is not a baseline');
+}
+
+// Signal gaps: a dropout is found, and leaves the swing and HRV as they were.
+{
+  const beats = []; let t = 0;
+  while (t < 300) { const rr = 60000 / (65 + 10 * Math.sin(2 * Math.PI * t / 10)); t += rr / 1000; beats.push({ t, rr }); }
+  const cut = beats.filter(b => b.t < 100 || b.t > 160), g = D.beatGaps(cut, 30, 290);
+  ok(D.beatGaps(beats, 30, 290).length === 0, 'gaps: none in a full recording');
+  ok(g.length === 1 && Math.abs(g[0][1] - g[0][0] - 60) < 2.5, `gaps: 60 s dropout found (${g.map(x => (x[1] - x[0]).toFixed(1))})`);
+  ok(D.beatGaps(cut.filter(b => b.t < 100), 30, 290).length === 1, 'gaps: signal that never comes back');
+  const a = D.rsaAmplitude(D.hrSeries(beats, 30, 290), 30, 4, 6), b = D.rsaAmplitude(D.hrSeries(cut, 30, 290), 30, 4, 6, D.FS, g);
+  ok(Math.abs(a - b) < 0.5, `gaps: swing ${b.toFixed(1)} with a dropout ~ ${a.toFixed(1)} without`);
+  ok(Math.abs(D.rmssd(cut) / D.rmssd(beats) - 1) < 0.05, 'gaps: HRV unchanged by a dropout');
+  const alt = Array.from({ length: 40 }, (_, i) => ({ t: i, rr: 1000 + (i % 2) * 20 + i * 5, art: i === 20 }));
+  ok(Math.abs(D.rmssd(alt) - Math.sqrt((19 * 25 ** 2 + 18 * 15 ** 2) / 37)) < 1, 'HRV: beats either side of a corrected one are not compared');
+}
+
 // 7. rateToTimes
 {
   const { tin, tout } = D.rateToTimes(5.5);

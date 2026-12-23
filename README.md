@@ -9,7 +9,7 @@ It's a personal project, not a medical device. If slow breathing makes you dizzy
 - **Practice:** an optional resting minute, then 5, 10 or 15 minutes of paced breathing. A flower opens and closes with the breath; under it, your heart rate and your measured breath run over the guide. It fills the screen and hides everything else. Space starts, F toggles full screen.
 - **Feel it first:** for one minute in three the chart disappears and you find the rhythm in your body. It comes back showing the minute you just felt.
 - **Your breath:** the strap's accelerometer measures chest movement. The line shows timing and shape, not depth, and is left out when the signal isn't clear.
-- **Smaller breaths:** a cue appears when you move much more air per minute than at rest. The threshold is a starting guess, not calibrated.
+- **Smaller breaths:** a cue appears when you move much more air per minute than in that session's resting minute, so it needs one, spent fairly still. The threshold is a starting guess, not calibrated.
 - **Find my rate:** two-minute blocks from 6.5 to 4.5 breaths a minute, ranked to find the rate where your heart responds most (after Shaffer & Meehan, 2020).
 - **Progress:** practice time, resting HRV, swing per breath, and ratings before and after.
 

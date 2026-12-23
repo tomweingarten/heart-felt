@@ -96,6 +96,22 @@ export class ArrivalClock {
   }
 }
 
+// ---------- signal gaps ----------
+// Stretches of [t0, t1] with no heartbeats for over 3 s: [[from, to], ...]. hrSeries draws a straight line across
+// them, which reads as "no swing", so anything measured from the series has to leave them out.
+export function beatGaps(beats, t0, t1) {
+  const out = []; let prev = t0;
+  for (const b of beats) {
+    if (!b.rr || b.t < t0) continue;
+    if (b.t > t1) break;
+    const from = b.t - b.rr / 1000;
+    if (from - prev > 3) out.push([prev, from]);
+    prev = b.t;
+  }
+  if (t1 - prev > 3) out.push([prev, t1]);
+  return out;
+}
+
 // ---------- resampling ----------
 // Instantaneous HR, placed at the MIDDLE of each RR interval (placing it at the beat that ends the interval
 // delays the series by ~0.5 s, which biases phase by ~15 deg at 5.5 breaths/min), linearly interpolated
@@ -183,10 +199,13 @@ export function coherence(hr, fs = FS) {
 
 // ---------- time-domain ----------
 export function rmssd(beats) {
-  const r = beats.filter(b => b.rr && !b.art).map(b => b.rr);
-  if (r.length < 10) return null;
-  let s = 0; for (let i = 1; i < r.length; i++) s += (r[i] - r[i - 1]) ** 2;
-  return Math.sqrt(s / (r.length - 1));
+  // Only beats that really followed each other: not across a corrected beat, nor across a gap in the signal.
+  const b = beats.filter(x => x.rr); let s = 0, n = 0;
+  for (let i = 1; i < b.length; i++) {
+    if (b[i].art || b[i - 1].art || b[i].t - b[i].rr / 1000 - b[i - 1].t > 1) continue;
+    s += (b[i].rr - b[i - 1].rr) ** 2; n++;
+  }
+  return n < 9 ? null : Math.sqrt(s / n);
 }
 export function meanHR(beats) {
   const r = beats.filter(b => b.rr).map(b => b.rr);
@@ -202,13 +221,15 @@ export function pacerVolume(t, tin, tout) {
 }
 
 // Breath-by-breath HR swing (max - min HR inside each full pacer cycle) — "RSA amplitude", the number people feel.
-// hr: series sampled at fs starting at t0 (pacer time). Returns the mean over complete cycles.
-export function rsaAmplitude(hr, t0, tin, tout, fs = FS) {
+// hr: series sampled at fs starting at t0 (pacer time). Returns the mean over complete cycles; cycles touching a gap
+// (beatGaps, in pacer time) are left out.
+export function rsaAmplitude(hr, t0, tin, tout, fs = FS, gaps = []) {
   if (!hr) return null;
   hr = detrend(hr);                                       // a slow drift across the window would inflate max - min
   const cyc = tin + tout, t1 = t0 + hr.length / fs;
   const swings = [];
   for (let c = Math.ceil(t0 / cyc) * cyc; c + cyc <= t1 + 1e-9; c += cyc) {
+    if (gaps.some(([p, q]) => p < c + cyc && q > c)) continue;
     const a = Math.round((c - t0) * fs), b = Math.round((c + cyc - t0) * fs);
     let lo = Infinity, hi = -Infinity;
     for (let i = a; i < b && i < hr.length; i++) { lo = Math.min(lo, hr[i]); hi = Math.max(hi, hr[i]); }
@@ -292,6 +313,9 @@ export function breathing(acc, t0, t1, fs = FS) {
   if (!acc || acc.length < 50) return null;
   const n = Math.floor((t1 - t0) * fs);
   if (n < fs * 20) return null;
+  let prev = t0;                              // chest signal lost for part of the window: no number rather than a wrong one
+  for (const s of acc) if (s.t >= t0 && s.t <= t1) { if (s.t - prev > 4) return null; prev = s.t; }
+  if (t1 - prev > 4) return null;
   let best = null;
   for (const ax of ['x', 'y', 'z']) {
     const s = binAxis(acc, ax, t0, n, fs);
@@ -300,15 +324,37 @@ export function breathing(acc, t0, t1, fs = FS) {
     for (let q = 0; q < f.length; q++) if (f[q] >= 0.05 && f[q] <= 0.7) { band += p[q]; if (k < 0 || p[q] > p[k]) k = q; }
     if (!best || band > best.band) best = { band, rate: f[k] * 60, series: s };
   }
-  // Breath size: peak-to-peak chest movement on the breathing axis = 2.83 x RMS of the breathing band (exact for a
-  // sine). Measured in the spectrum over 0.05-0.7 Hz so jitter and drift don't count, and fast resting breaths
-  // aren't shrunk relative to slow ones. Arbitrary units, comparable only within one strap placement.
-  const d = detrend(best.series), { f, p } = spectrum(d, fs);
-  let bandP = 0, allP = 0;
-  for (let q = 1; q < f.length; q++) { allP += p[q]; if (f[q] >= 0.05 && f[q] <= 0.7) bandP += p[q]; }
-  const rms = Math.sqrt(d.reduce((a, v) => a + v * v, 0) / d.length) * Math.sqrt(allP ? bandP / allP : 0);
-  const size = 2 * Math.SQRT2 * rms;
-  return { rate: best.rate, series: best.series, t0, size, vent: size * best.rate };
+  return { rate: best.rate, series: best.series, t0, ...breathSize(acc, t0, n, fs) };
+}
+
+// Air per minute from chest movement, breath by breath: {size, vent, steady}, arbitrary units.
+// Built so the resting minute can be trusted as a baseline:
+//   * size and length are MEDIANS over breaths, so one fidget doesn't count (it used to hide over-breathing);
+//   * a breath's size is how far the chest moved in all three axes together, so turning the body doesn't change it.
+// steady: enough breaths, most of them alike. A restless minute isn't, and must not become the baseline.
+// Comparable only within one session: the strap never sits quite the same way twice.
+function breathSize(acc, t0, n, fs) {
+  const none = { size: null, vent: null, steady: false }, mid = a => [...a].sort((x, y) => x - y)[a.length >> 1];
+  const axes = ['x', 'y', 'z'].map(ax => { const s = binAxis(acc, ax, t0, n, fs); return s.map((v, i) => (s[Math.max(0, i - 1)] + v + s[Math.min(n - 1, i + 1)]) / 3); });
+  let best = null;
+  for (const s of axes) {
+    // Typical movement within 8 s; a turn has to be a good part of that to count as a breath.
+    const spans = []; for (let i = 0; i + 8 * fs <= n; i += fs) { const w = s.subarray(i, i + 8 * fs); spans.push(Math.max(...w) - Math.min(...w)); }
+    const need = 0.4 * mid(spans); if (!(need > 0)) continue;
+    const turns = []; let hi = 0, lo = 0, dir = 0;       // alternating peaks and troughs
+    for (let i = 1; i < n; i++) {
+      if (s[i] > s[hi]) hi = i; if (s[i] < s[lo]) lo = i;
+      if (dir >= 0 && s[hi] - s[i] > need) { turns.push(hi); dir = -1; lo = i; }
+      else if (dir <= 0 && s[i] - s[lo] > need) { turns.push(lo); dir = 1; hi = i; }
+    }
+    turns.shift();                                       // the first may be the edge of the window, not a turn
+    if (turns.length < 5) continue;
+    const size = turns.slice(1).map((b, k) => Math.hypot(...axes.map(a => a[b] - a[turns[k]]))), len = turns.slice(2).map((b, k) => (b - turns[k]) / fs);
+    const m = mid(size); if (!best || m > best.size) best = { size: m, len: mid(len), sizes: size };
+  }
+  if (!best) return none;
+  const alike = best.sizes.filter(x => Math.abs(x - best.size) <= 0.5 * best.size).length / best.sizes.length;
+  return { size: best.size, vent: best.size * 60 / best.len, steady: best.sizes.length >= 8 && alike >= 0.75 };
 }
 
 // Air moved per minute relative to rest, from chest movement: (size x rate) / (rest size x rest rate).

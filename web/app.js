@@ -197,7 +197,9 @@ function drawLive(canvas, pacer) {
     Y = v => base - (v - view.lo) / (view.hi - view.lo) * h;
     if (!big) for (let v = Math.ceil(view.lo / 10) * 10; v <= view.hi; v += 10) { g.strokeStyle = col('--line'); g.lineWidth = 1; g.beginPath(); g.moveTo(padL, Y(v)); g.lineTo(W, Y(v)); g.stroke(); }
     const p = pts.map(([t, v]) => [X(t), Y(v)]).filter((q, i, all) => !i || q[0] > all[i - 1][0]);
-    curve(g, p); g.strokeStyle = col('--heart'); g.lineWidth = 2.2 * u; g.stroke();
+    g.strokeStyle = col('--heart'); g.lineWidth = 2.2 * u;
+    const far = 4 / (60 + ahead) * w; let from = 0;          // no line across a stretch without heartbeats
+    for (let i = 1; i <= p.length; i++) if (i === p.length || p[i][0] - p[i - 1][0] > far) { if (i - from > 1) { curve(g, p.slice(from, i)); g.stroke(); } from = i; }
     const e = p[p.length - 1]; g.beginPath(); g.arc(e[0], e[1], 3.6 * u, 0, 7); g.fillStyle = col('--heart'); g.fill();
   }
   if (big) {                                        // the past and the future dissolve at the edges
@@ -224,17 +226,13 @@ function metrics(pacer, since) {
   const t1 = now(), t0 = Math.max(since, t1 - 64);
   if (t1 - since < 30) return null;
   const hr = D.hrSeries(beats, t0, t1);
-  const coh = D.coherence(hr);
-  const rsa = pacer ? D.rsaAmplitude(D.hrSeries(beats, Math.max(since, t1 - 60), t1), Math.max(since, t1 - 60) - pacer.t0, pacer.tin, pacer.tout) : null;
+  const gaps = D.beatGaps(beats, t0, t1), coh = gaps.length ? null : D.coherence(hr);
+  const rsa = pacer ? D.rsaAmplitude(D.hrSeries(beats, Math.max(since, t1 - 60), t1), Math.max(since, t1 - 60) - pacer.t0, pacer.tin, pacer.tout, D.FS, gaps.map(g => g.map(x => x - pacer.t0))) : null;
   const br = D.breathing(acc, Math.max(since, t1 - 45), t1);
   return { coh: coh?.fraction ?? null, rsa, br: br?.rate ?? null, vr: pacer ? D.ventRatio(br, restVent()) : null, hr: D.meanHR(beats.filter(b => b.t > t1 - 10)) };
 }
-// Resting air-per-minute baseline: this session's resting minute, else the median of recent sessions' (same strap).
-function restVent() {
-  if (run?.restVent) return run.restVent;
-  const v = sessions.filter(s => s.type === 'practice' && s.restVent && (SIM || s.device !== 'sim')).slice(-5).map(s => s.restVent).sort((a, b) => a - b);
-  return v.length ? v[v.length >> 1] : null;
-}
+// Resting air-per-minute baseline: this session's resting minute only. On another day the strap sits differently.
+const restVent = () => run?.restVent ?? null;
 let bigSince = null;
 function breathCue(m) {
   // Over-breathing cue: needs 20 s in a row above the threshold, clears as soon as it drops back.
@@ -360,26 +358,32 @@ function finishPractice(early) {
   const median = k => { const v = r.samples.map(s => s[k]).filter(x => x != null).sort((a, b) => a - b); return v.length ? v[v.length >> 1] : null; };
   const mean = k => { const v = r.samples.map(s => s[k]).filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
   const vol = hr && Float64Array.from({ length: hr.length }, (_, i) => D.pacerVolume(30 + i / D.FS, r.tin, r.tout));
-  const ph = hr ? D.phaseAt(hr, vol, 1 / (r.tin + r.tout)) : null;
+  // Time without heartbeats is left out of every number; the phase comes from the longest unbroken stretch.
+  const gaps = D.beatGaps(beats, r.tPaced, r.tEnd), lost = gaps.reduce((a, [p, q]) => a + q - p, 0);
+  let clean = [0, 0], from = r.tPaced + 30;
+  for (const [p, q] of [...gaps, [r.tEnd, r.tEnd]]) { if (p - from > clean[1] - clean[0]) clean = [from, p]; from = Math.max(from, q); }
+  const at = clean.map(x => Math.round((x - r.tPaced - 30) * D.FS));
+  const ph = hr && at[1] > at[0] ? D.phaseAt(hr.subarray(...at), vol.subarray(...at), 1 / (r.tin + r.tout)) : null;
   const s = {
     id: `${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-p`, type: 'practice', device: SIM ? 'sim' : 'H10',
     start: new Date(Date.now() - (r.tEnd - r.tStart) * 1000).toISOString(), pacedMin: r1(paced / 60),
     bpm: r.bpm, tin: r.tin, tout: r.tout,
-    rsa: r1(D.rsaAmplitude(hr, 30, r.tin, r.tout)), coherence: r1((mean('coh') ?? 0) * 100), breathRate: r1(median('br')),
+    rsa: r1(D.rsaAmplitude(hr, 30, r.tin, r.tout, D.FS, gaps.map(g => g.map(x => x - r.tPaced)))), coherence: mean('coh') == null ? null : r1(mean('coh') * 100), breathRate: r1(median('br')),
     phase: ph == null ? null : Math.round(ph),
     pacedHR: r1(D.meanHR(pb)), pacedRMSSD: r1(D.rmssd(pb)),
     restHR: r1(D.meanHR(base)), restRMSSD: r1(D.rmssd(base)), restBreath: r.baseline ? r1(r.restBreath) : null, restVent: r.restVent ? Math.round(r.restVent * 100) / 100 : null,
     ventRatio: r1(mean('vr')), bigBreathPct: Math.round(100 * r.samples.filter(x => x.vr != null && x.vr > D.OVERBREATHE).length / Math.max(r.samples.filter(x => x.vr != null).length, 1)),
-    artifactPct: r1(100 * pb.filter(b => b.art).length / Math.max(pb.length, 1)), anxietyBefore: r.anxietyBefore,
+    artifactPct: r1(100 * pb.filter(b => b.art).length / Math.max(pb.length, 1)), lostSec: Math.round(lost), anxietyBefore: r.anxietyBefore,
   };
   pendingSession = { summary: s, beats: beats.filter(b => b.t >= r.tStart).map(b => [r1(b.t - r.tStart), b.rr, b.art ? 1 : 0]), chest: r.chestLog };
   stash(pendingSession);                       // closing the tab now still keeps the session, just without ratings
   const row = (k, v) => v == null ? '' : `<div><dt>${k}</dt><dd>${v}</dd></div>`;
   $('result').innerHTML = row('Paced', `${s.pacedMin} min`) + row('Swing per breath', s.rsa != null ? `${s.rsa} bpm` : null)
-    + row('Steady rhythm', `${s.coherence}%`) + row('Your breathing', s.breathRate != null ? `${s.breathRate} <small>pace ${s.bpm}</small>` : null)
+    + row('Steady rhythm', s.coherence != null ? `${s.coherence}%` : null) + row('Your breathing', s.breathRate != null ? `${s.breathRate} <small>pace ${s.bpm}</small>` : null)
     + row('Resting HRV', s.restRMSSD != null ? `${s.restRMSSD} ms` : null) + row('Resting heart rate', s.restHR != null ? `${Math.round(s.restHR)} bpm` : null)
     + row('Resting breathing', s.restBreath != null ? `${s.restBreath} / min` : null)
     + row('Air per minute vs rest', s.ventRatio != null ? `${s.ventRatio}×${s.ventRatio > D.OVERBREATHE ? ' — breathe smaller next time' : ''}` : null)
+    + (s.lostSec ? row('Signal lost', `${s.lostSec} s, left out of these numbers`) : '')
     + (s.artifactPct > 5 ? row('Signal', `${s.artifactPct}% of beats corrected — wet the pads, snug the strap`) : '');
   scale('anxAfter'); scale('focusAfter');
   $('after').hidden = false;
@@ -388,7 +392,7 @@ function finishPractice(early) {
 setInterval(() => {
   if (run?.kind === 'practice' && run.baseline && !run.restBreath && now() >= run.tPaced - 1) {
     const rb = D.breathing(acc, run.tStart + 10, run.tPaced);
-    run.restBreath = rb?.rate ?? null; run.restVent = rb?.vent ?? null;
+    run.restBreath = rb?.rate ?? null; run.restVent = rb?.steady ? rb.vent : null;
   }
 }, 500);
 
@@ -401,7 +405,7 @@ $('save').onclick = async () => {
   pendingSession = null; $('after').hidden = true; $('before').hidden = false; scale('anxBefore');
   $('phase').textContent = 'Saved'; syncPractice();
 };
-$('discard').onclick = () => { leaveFull(); if (pendingSession) unstash(pendingSession.summary.id); pendingSession = null; $('after').hidden = true; $('before').hidden = false; $('phase').textContent = 'Ready'; syncPractice(); };
+$('discard').onclick = () => { leaveFull(); if (pendingSession) unstash(pendingSession.summary.id); pendingSession = null; $('after').hidden = true; $('before').hidden = false; scale('anxBefore'); $('phase').textContent = 'Ready'; syncPractice(); };
 
 // Saving: the server is the record; localStorage holds anything the server didn't take, retried on load.
 const pending = () => JSON.parse(localStorage.getItem('bf-pending') || '[]');
@@ -499,7 +503,7 @@ function askComfort(i, bpm) {
 let lastBlocks = null, lastAssess = null;
 const rateText = x => x.toFixed(2).replace(/0$/, '');
 const RECENT = 28 * 864e5;                     // a rate older than this is due a recheck
-const tests = () => sessions.filter(s => s.type === 'assessment' && s.recommended != null && (SIM || s.device !== 'sim'));
+const tests = () => sessions.filter(s => s.type === 'assessment' && s.recommended != null && !s.partial && (SIM || s.device !== 'sim'));
 const recentTests = () => tests().filter(s => Date.now() - Date.parse(s.start) < RECENT).slice(-3);
 function syncHint() {
   const all = tests(), n = recentTests().length, el = $('rateHint');
@@ -513,18 +517,20 @@ function endAssess(early) {
   const r = run; clearInterval(r.loop); run = null; simFree(); sleepScreen(); updateButtons(); setRing('a', 0, 0);
   $('aRun').hidden = true;
   const scored = r.blocks.filter(b => b.rsa != null).length;
-  if (early || scored < 3) {
+  if (scored < 3) {
     leaveFull(); $('aIntro').hidden = false; $('comfort').hidden = true;
-    if (!early) {                              // say why, and keep the beats so it can be looked into
+    if (!early || r.blocks.length) {           // say why, and keep the beats so it can be looked into
       const lost = r.blocks.filter(b => b.rsa == null).map(b => rateText(b.bpm));
-      $('aFail').textContent = `No result: the heart signal dropped out during ${lost.join(', ')} / min, so only ${scored} of ${r.blocks.length} rates could be scored. Check the strap and run it again.`;
+      $('aFail').textContent = (early ? `Stopped with ${scored} of ${r.steps.filter(s => s.kind === 'paced').length} rates scored; a result needs 3. The recording is saved.` : 'No result.')
+        + (lost.length ? ` The heart signal dropped out during ${lost.join(', ')} / min. Check the strap before the next test.` : '');
       $('aFail').hidden = false;
-      store({ summary: { id: `${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-a`, type: 'assessment-incomplete', device: SIM ? 'sim' : 'H10', start: new Date(Date.now() - (now() - r.tStart) * 1000).toISOString(), blocks: r.blocks.map(b => ({ bpm: b.bpm, rsa: r1(b.rsa) })) }, beats: beats.filter(b => b.t >= r.tStart).map(b => [r1(b.t - r.tStart), b.rr, b.art ? 1 : 0]) });
+      store({ summary: { id: `${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-a`, type: 'assessment-incomplete', device: SIM ? 'sim' : 'H10', start: new Date(Date.now() - (now() - r.tStart) * 1000).toISOString(), blocks: r.blocks.map(b => ({ bpm: b.bpm, rsa: r1(b.rsa), comfort: b.comfort || null })) }, beats: beats.filter(b => b.t >= r.tStart).map(b => [r1(b.t - r.tStart), b.rr, b.art ? 1 : 0]) });
     }
     return;
   }
   tone(659, 2.4); setTimeout(() => tone(523, 2.8), 500);
-  lastBlocks = r.blocks; lastAssess = { id: `${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-a`, start: new Date(Date.now() - (now() - r.tStart) * 1000).toISOString(), beats: beats.filter(b => b.t >= r.tStart).map(b => [r1(b.t - r.tStart), b.rr, b.art ? 1 : 0]) };
+  const planned = r.steps.filter(s => s.kind === 'paced').length;
+  lastBlocks = r.blocks; lastAssess = { partial: r.blocks.length < planned, planned, id: `${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-a`, start: new Date(Date.now() - (now() - r.tStart) * 1000).toISOString(), beats: beats.filter(b => b.t >= r.tStart).map(b => [r1(b.t - r.tStart), b.rr, b.art ? 1 : 0]) };
   showAssessResult(lastBlocks, lastAssess);
 }
 function showAssessResult(blocks, meta) {
@@ -533,17 +539,18 @@ function showAssessResult(blocks, meta) {
   $('aDone').hidden = false;
   const unrated = blocks.some(b => b.rsa != null && !b.comfort);
   // Kept at once, so a 19-minute test survives Back or a closed tab; sent when every rate has been rated or you leave.
-  const rec = { summary: { id: meta.id, type: 'assessment', device: SIM ? 'sim' : 'H10', start: meta.start, recommended: best?.bpm ?? null, ratioIn: settings.ratioIn,
+  const rec = { summary: { id: meta.id, type: 'assessment', device: SIM ? 'sim' : 'H10', start: meta.start, recommended: best?.bpm ?? null, ...(meta.partial ? { partial: true } : {}), ratioIn: settings.ratioIn,
     blocks: blocks.map(b => ({ bpm: b.bpm, rsa: r1(b.rsa), coherence: b.coherence == null ? null : r1(b.coherence * 100), phase: b.phase == null ? null : Math.round(b.phase), breathRate: r1(b.breathRate), comfort: b.comfort || null, artifactPct: r1((b.artifacts || 0) * 100) })) },
     beats: meta.beats };
   const save = async () => { if (meta.saved) return; meta.saved = true; await store(rec); renderHistory(); syncHint(); };
   if (!unrated) save(); else if (!meta.saved) stash(rec);
-  const recent = recentTests().filter(s => s.id !== meta.id).concat(best ? rec.summary : []).slice(-3), use = best ? D.pooledRate(recent.map(s => s.recommended)) : null;
-  $('aVerdict').textContent = best ? `Your best rate today: ${best.bpm.toFixed(2).replace(/0$/, '')} breaths / min` : 'No usable rate — every rate was hard or the signal dropped';
+  // A test stopped early never tried the slowest rates, so it doesn't count towards the pooled rate.
+  const recent = recentTests().filter(s => s.id !== meta.id).concat(best && !meta.partial ? rec.summary : []).slice(-3), use = best ? (recent.length ? D.pooledRate(recent.map(s => s.recommended)) : best.bpm) : null;
+  $('aVerdict').textContent = best ? `${meta.partial ? `Best of the ${blocks.length} rates tested` : 'Your best rate today'}: ${best.bpm.toFixed(2).replace(/0$/, '')} breaths / min` : 'No usable rate — every rate was hard or the signal dropped';
   const ph = (p, coh) => p == null || coh == null || coh < 0.4 ? '–' : Math.abs(p) <= 30 ? 'in step' : p < 0 ? `lags ${Math.round(-p)}°` : `leads ${Math.round(p)}°`;
   $('aTable').innerHTML = `<tr><th>Rate</th><th>Swing per breath</th><th>Steady rhythm</th><th>Heart vs breath</th><th>You breathed</th><th>Felt</th></tr>` +
     blocks.map(b => `<tr class="${best && b.bpm === best.bpm ? 'best' : ''}"><td>${b.bpm.toFixed(2).replace(/0$/, '')} / min</td><td>${b.rsa != null ? b.rsa.toFixed(1) + ' bpm' : '–'}</td><td>${b.coherence != null ? Math.round(b.coherence * 100) + '%' : '–'}</td><td>${ph(b.phase, b.coherence)}</td><td>${b.breathRate != null ? b.breathRate.toFixed(1) : '–'}</td><td>${b.comfort || (b.rsa != null ? `<span class="rateit" data-i="${blocks.indexOf(b)}">${['easy', 'ok', 'hard'].map(c => `<button class="small" type="button" data-c="${c}">${c}</button>`).join('')}</span>` : '–')}${(b.artifacts || 0) > 0.05 ? ' · <i>noisy signal</i>' : ''}</td></tr>`).join('');
-  $('aWhy').textContent = (use != null && recent.length > 1 ? `Across your last ${recent.length} tests (${recent.map(s => rateText(s.recommended)).join(', ')}) the middle is ${rateText(use)} / min. ` : '') + (unrated ? 'Unrated rates count as OK. ' : '') +
+  $('aWhy').textContent = (meta.partial ? `Stopped after ${blocks.length} of ${meta.planned} rates, so a slower one may suit you better. ${recent.length === 1 ? `The button keeps ${rateText(use ?? recent[0].recommended)} / min, from your last full test. ` : ''}` : '') + (use != null && recent.length > 1 ? `Across your last ${recent.length} full tests (${recent.map(s => rateText(s.recommended)).join(', ')}) the middle is ${rateText(use)} / min. ` : '') + (unrated ? 'Unrated rates count as OK. ' : '') +
     'Ranked on: heart rate rising and falling in step with the breath, the biggest swing per breath, and one clean rhythm. If two are close, the easier one wins. Rates marked hard are left out. "You breathed" is measured from the chest strap; if it is far from the rate, the pacer was hard to follow.';
   $('aUse').textContent = use != null ? `Use ${rateText(use)} / min for practice` : 'Back';
   const leave = () => { leaveFull(); save(); $('comfort').hidden = true; $('aDone').hidden = true; $('aIntro').hidden = false; };
@@ -556,7 +563,7 @@ function renderHistory() {
   const a = sessions.filter(s => s.type === 'assessment').slice(-8).reverse();
   $('aHist').innerHTML = a.length ? `<tr><th>Date</th><th>Best rate</th><th>Swing at best</th></tr>` + a.map(s => {
     const b = s.blocks?.find(x => x.bpm === s.recommended);
-    return `<tr><td>${esc(new Date(s.start).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))}</td><td>${esc(s.recommended)} / min</td><td>${esc(b?.rsa)} bpm</td></tr>`;
+    return `<tr><td>${esc(new Date(s.start).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))}</td><td>${esc(s.recommended)} / min${s.partial ? ' (stopped early)' : ''}</td><td>${esc(b?.rsa)} bpm</td></tr>`;
   }).join('') : '<tr><td class="note">None yet.</td></tr>';
 }
 
@@ -682,8 +689,9 @@ document.querySelector('.tabs').onclick = e => {
 (async () => {
   if (!SIM) { try { const s = await api('settings'); if (s && s.bpm) Object.assign(settings, s); } catch { } }
   syncPractice(); updateButtons(); setRing('p', 0, 0);
+  await flush();                               // first, so a session recovered from a closed tab is in the list
   try { sessions = await api('sessions'); } catch { sessions = []; }
+  sessions.push(...pending().map(p => p.summary).filter(p => !sessions.some(s => s.id === p.id)));
   renderHistory(); syncHint();
-  flush();
   if (SIM) { $('strapText').textContent = 'Simulator — connect to start'; window.__bf = { get beats() { return beats; }, get run() { return run; }, get chest() { return chest; } }; }
 })();
