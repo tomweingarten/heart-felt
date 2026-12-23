@@ -213,6 +213,14 @@ for (const [name, first] of [['extra', [900, 900, 450, 450]], ['missed', [900, 9
   ok(!chest(12, 10, { restless: true }).steady, 'air vs rest: a restless minute is not a baseline');
 }
 
+// Resting rate: uneven breaths split the spectrum into rival peaks; the typical breath length doesn't care.
+{
+  const lens = [6, 6.8, 4.4, 6.4, 7.2, 4.2, 6.6, 6, 4.8, 6.9, 6.2], acc = []; let t = 0;
+  for (const len of lens) { for (let k = 0; k < len * 25; k++) acc.push({ t: t + k / 25, x: 0, y: 0, z: 10 * Math.cos(2 * Math.PI * k / 25 / len) }); t += len; }
+  const got = [50, 53, 56, 60].map(e => D.breathing(acc, 5, e).perMin);
+  ok(got.every(x => Math.abs(x - 60 / 6.2) < 0.8), `resting rate: uneven breaths read ${got.map(x => x.toFixed(1))} ~ 9.7`);
+}
+
 // Signal gaps: a dropout is found, and leaves the swing and HRV as they were.
 {
   const beats = []; let t = 0;

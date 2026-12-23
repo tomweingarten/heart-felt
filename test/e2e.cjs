@@ -134,6 +134,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   for (const dark of [false, true]) {
     page = await open(1, dark);
     await page.click('.tabs button[data-view="progress"]'); await sleep(1500);
+    if (await page.evaluate(() => [...document.querySelectorAll('#figs figure')].some(f => !f.querySelector('svg')) || /not enough data/i.test(document.getElementById('figs').textContent))) errors.push('empty chart in Progress');
     await page.screenshot({ path: `${out}/6-progress-${dark ? 'dark' : 'light'}.png`, fullPage: true });
   }
   console.log('errors:', errors.length ? errors : 'none');

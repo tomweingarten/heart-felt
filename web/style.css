@@ -83,7 +83,6 @@ button:disabled{opacity:.4;cursor:default}
 .pfig{margin:0;display:flex;flex-direction:column;gap:6px}
 .pfig figcaption{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-soft)}
 .pfig svg{width:100%;height:auto;display:block;overflow:visible}
-.pfig .empty{font-size:12px;color:var(--ink-soft);font-style:italic;padding:30px 0;text-align:center;border:1px dashed var(--line)}
 .axis{font-family:var(--mono);font-size:10px;fill:var(--ink-soft)}
 .grid{stroke:var(--line);stroke-width:1}
 .tip{position:fixed;z-index:10;pointer-events:none;background:var(--ink);color:var(--bone);font-size:11px;padding:6px 8px;border-radius:2px;line-height:1.5;white-space:nowrap}

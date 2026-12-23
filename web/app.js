@@ -371,7 +371,7 @@ function finishPractice(early) {
     rsa: r1(D.rsaAmplitude(hr, 30, r.tin, r.tout, D.FS, gaps.map(g => g.map(x => x - r.tPaced)))), coherence: mean('coh') == null ? null : r1(mean('coh') * 100), breathRate: r1(median('br')),
     phase: ph == null ? null : Math.round(ph),
     pacedHR: r1(D.meanHR(pb)), pacedRMSSD: r1(D.rmssd(pb)),
-    restHR: r1(D.meanHR(base)), restRMSSD: r1(D.rmssd(base)), restBreath: r.baseline ? r1(r.restBreath) : null, restVent: r.restVent ? Math.round(r.restVent * 100) / 100 : null,
+    restHR: r1(D.meanHR(base)), restRMSSD: r1(D.rmssd(base)), restBreath: r.baseline ? r1(r.restBreath) : null, restMethod: r.restBreath ? 'breaths' : null, restVent: r.restVent ? Math.round(r.restVent * 100) / 100 : null,
     ventRatio: r1(mean('vr')), bigBreathPct: Math.round(100 * r.samples.filter(x => x.vr != null && x.vr > D.OVERBREATHE).length / Math.max(r.samples.filter(x => x.vr != null).length, 1)),
     artifactPct: r1(100 * pb.filter(b => b.art).length / Math.max(pb.length, 1)), lostSec: Math.round(lost), anxietyBefore: r.anxietyBefore,
   };
@@ -388,11 +388,11 @@ function finishPractice(early) {
   scale('anxAfter'); scale('focusAfter');
   $('after').hidden = false;
 }
-// Resting breathing rate is measured at the end of the resting minute.
+// Resting breathing rate is measured at the end of the resting minute, breath by breath; left blank if it was restless.
 setInterval(() => {
   if (run?.kind === 'practice' && run.baseline && !run.restBreath && now() >= run.tPaced - 1) {
     const rb = D.breathing(acc, run.tStart + 10, run.tPaced);
-    run.restBreath = rb?.rate ?? null; run.restVent = rb?.steady ? rb.vent : null;
+    run.restBreath = rb?.steady ? rb.perMin : null; run.restVent = rb?.steady ? rb.vent : null;
   }
 }, 500);
 
@@ -571,14 +571,15 @@ function renderHistory() {
 const DAY = 864e5;
 function tip(e, html) { const t = $('tip'); if (!html) { t.hidden = true; return; } t.innerHTML = html; t.hidden = false; t.style.left = Math.min(e.clientX + 12, innerWidth - t.offsetWidth - 8) + 'px'; t.style.top = (e.clientY - t.offsetHeight - 10) + 'px'; }
 
-// One-axis time chart: dots (+ optional 7-day line) per series, hover crosshair with every series' value.
+// One-axis time chart ('' until a series has two points): dots (+ optional 7-day line) per series, hover crosshair with every series' value.
 function timeChart({ title, series, unit, days = 90, lowerIsBetter = false, fmtY = v => v }) {
+  const t1 = Date.now(), t0 = t1 - days * DAY;
+  series = series.map(s => ({ ...s, pts: s.pts.filter(p => p.x >= t0) }));
+  if (Math.max(...series.map(s => s.pts.length)) < 2) return '';      // nothing to compare yet: no chart
   const fig = document.createElement('figure'); fig.className = 'pfig';
   fig.innerHTML = `<figcaption>${title}</figcaption>`;
   const all = series.flatMap(s => s.pts);
-  if (all.length < 2) { fig.insertAdjacentHTML('beforeend', `<div class="empty">Not enough data yet.</div>`); return fig; }
   const W = 440, H = 170, L = 36, B = 20, T = 8, w = W - L - 8, h = H - B - T;
-  const t1 = Date.now(), t0 = t1 - days * DAY;
   let lo = Math.min(...all.map(p => p.y)), hi = Math.max(...all.map(p => p.y)); const pad = (hi - lo) * 0.15 || 1; lo -= pad; hi += pad;
   const X = t => L + (t - t0) / (t1 - t0) * w, Y = v => T + h - (v - lo) / (hi - lo) * h;
   const step = niceStep((hi - lo) / 4);
@@ -669,7 +670,7 @@ async function renderProgress() {
   figs.append(weekChart(pr, pacer));
   figs.append(timeChart({ title: 'Breathing rate at night (lower is the goal)', unit: '/min', days: 120, series: [{ name: 'night', color: 'var(--air)', pts: nightBR, avg: true }] }));
   figs.append(timeChart({ title: 'HRV at night (RMSSD, higher is the goal)', unit: ' ms', days: 120, series: [{ name: 'night', color: 'var(--heart)', pts: nightHRV, avg: true }] }));
-  figs.append(timeChart({ title: 'Resting breathing rate, the minute before practice (lower is the goal)', unit: '/min', series: [{ name: 'resting', color: 'var(--air)', pts: pr.filter(s => s.restBreath != null).map(s => ({ x: d(s), y: s.restBreath })) }] }));
+  figs.append(timeChart({ title: 'Resting breathing rate, the minute before practice (lower is the goal)', unit: '/min', series: [{ name: 'resting', color: 'var(--air)', pts: pr.filter(s => s.restBreath != null && s.restMethod === 'breaths').map(s => ({ x: d(s), y: s.restBreath })) }] }));
   figs.append(timeChart({ title: 'Resting HRV, the minute before practice', unit: ' ms', series: [{ name: 'resting', color: 'var(--heart)', pts: pr.filter(s => s.restRMSSD != null).map(s => ({ x: d(s), y: s.restRMSSD })) }] }));
   figs.append(timeChart({ title: 'Heart-rate swing per breath during practice', unit: ' bpm', series: [{ name: 'swing', color: 'var(--heart)', pts: pr.filter(s => s.rsa != null).map(s => ({ x: d(s), y: s.rsa })) }] }));
   figs.append(timeChart({ title: 'Anxiety before and after (0–10)', unit: '', series: [

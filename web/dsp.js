@@ -327,14 +327,15 @@ export function breathing(acc, t0, t1, fs = FS) {
   return { rate: best.rate, series: best.series, t0, ...breathSize(acc, t0, n, fs) };
 }
 
-// Air per minute from chest movement, breath by breath: {size, vent, steady}, arbitrary units.
+// Air per minute from chest movement, breath by breath: {size, perMin, vent, steady}; size and vent in arbitrary units.
+// perMin is the rate to use at rest: uneven breaths give the spectrum several near-equal peaks, and `rate` picks one of them.
 // Built so the resting minute can be trusted as a baseline:
 //   * size and length are MEDIANS over breaths, so one fidget doesn't count (it used to hide over-breathing);
 //   * a breath's size is how far the chest moved in all three axes together, so turning the body doesn't change it.
 // steady: enough breaths, most of them alike. A restless minute isn't, and must not become the baseline.
 // Comparable only within one session: the strap never sits quite the same way twice.
 function breathSize(acc, t0, n, fs) {
-  const none = { size: null, vent: null, steady: false }, mid = a => [...a].sort((x, y) => x - y)[a.length >> 1];
+  const none = { size: null, perMin: null, vent: null, steady: false }, mid = a => [...a].sort((x, y) => x - y)[a.length >> 1];
   const axes = ['x', 'y', 'z'].map(ax => { const s = binAxis(acc, ax, t0, n, fs); return s.map((v, i) => (s[Math.max(0, i - 1)] + v + s[Math.min(n - 1, i + 1)]) / 3); });
   let best = null;
   for (const s of axes) {
@@ -354,7 +355,7 @@ function breathSize(acc, t0, n, fs) {
   }
   if (!best) return none;
   const alike = best.sizes.filter(x => Math.abs(x - best.size) <= 0.5 * best.size).length / best.sizes.length;
-  return { size: best.size, vent: best.size * 60 / best.len, steady: best.sizes.length >= 8 && alike >= 0.75 };
+  return { size: best.size, perMin: 60 / best.len, vent: best.size * 60 / best.len, steady: best.sizes.length >= 8 && alike >= 0.75 };
 }
 
 // Air moved per minute relative to rest, from chest movement: (size x rate) / (rest size x rest rate).
