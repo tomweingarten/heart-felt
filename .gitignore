@@ -1,5 +1,6 @@
 # Personal: settings, notes and recorded sessions for one machine
 local.json
+version.txt
 *.local.md
 deploy.sh
 biofeedback.service

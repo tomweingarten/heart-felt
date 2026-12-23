@@ -32,12 +32,29 @@ function saveSettings() {
   if (!SIM) api('settings', settings).catch(() => { });
 }
 
+// ---------------- recording ----------------
+// Everything needed to work a session out again later: the strap's packets as sent, what happened, what was on screen.
+// The last minute before a session is kept too, so a replay starts with the same clock and beat history.
+let packets = [], strapNow = '', version = 'unknown';
+const r3 = x => Math.round(x * 1000) / 1000;
+function onPacket(kind, v) {
+  packets.push([now(), kind, v ? btoa(String.fromCharCode(...new Uint8Array(v.buffer, v.byteOffset, v.byteLength))) : '']);
+  if (!run && packets.length > 400) packets = packets.filter(p => p[0] > now() - 60);
+}
+function note(name, value = '') { run?.events?.push([r3(now() - run.tStart), name, value]); }
+const newRecording = () => ({ events: [[0, 'strap', strapNow]], screen: [], began: Date.now() });
+function recording(r, id) {
+  const end = r.tStop, t = x => r3(x - r.tStart);
+  return { v: 1, id, app: version, browser: navigator.userAgent, device: SIM ? 'sim' : 'H10', start: new Date(r.began).toISOString(), end: t(end), settings: { ...settings },
+    tPaced: r.kind === 'practice' ? t(r.tPaced) : null, tin: r.tin, tout: r.tout, steps: r.steps?.map(s => ({ ...s, a: t(s.a), b: t(s.b) })),
+    events: r.events, screenKeys: ['t', 'heart rate', 'swing', 'rhythm', 'breathing', 'air ratio'], screen: r.screen,
+    packets: packets.filter(p => p[0] > r.tStart - 60 && p[0] <= end + 5).map(([at, k, b]) => [t(at), k, b]) };
+}
+document.addEventListener('visibilitychange', () => note('page', document.visibilityState));
+
 // ---------------- strap ----------------
 function onBeat(b) {
-  // One push can return several beats (a split or held one): the last ends now, the others before it.
-  let t = b.t;
-  const add = cleaner.push(b.rr).filter(c => c.rr).reverse().map(c => { const x = { t, rr: Math.round(c.rr), art: c.art }; t -= c.rr / 1000; return x; });
-  beats.push(...add.reverse());
+  beats.push(...D.cleanBeats(cleaner, b));
   if (!run && beats.length > 600) beats = beats.slice(-300);   // idle: keep only a few minutes
   $('nHR').textContent = Math.round(60000 / beats[beats.length - 1]?.rr || 0) || '–';
 }
@@ -48,6 +65,7 @@ function onAcc(samples) {
   if (acc.length > 5000) acc = acc.filter(s => s.t >= cut);
 }
 function onStatus(text, state) {
+  note('strap', `${state}: ${text}`); strapNow = `${state}: ${text}`;
   $('strapText').textContent = text; $('dot').dataset.state = state;
   connected = state === 'on'; document.body.dataset.strap = state;
   $('connect').textContent = connected ? 'Disconnect' : 'Connect strap';
@@ -59,7 +77,7 @@ $('connect').onclick = async () => {
   if (connecting) return;                      // a double click must not create two straps feeding one page
   connecting = true;
   try {
-    strap = SIM ? new SimH10({ onBeat, onAcc, onStatus }, Object.assign(new SimBody({ seed: Date.now() % 1e6 }), { overbreathe: +new URLSearchParams(location.search).get('over') || 1 })) : new H10({ onBeat, onAcc, onStatus });
+    strap = SIM ? new SimH10({ onBeat, onAcc, onStatus, onPacket }, Object.assign(new SimBody({ seed: Date.now() % 1e6 }), { overbreathe: +new URLSearchParams(location.search).get('over') || 1 })) : new H10({ onBeat, onAcc, onStatus, onPacket });
     await strap.connect();
   } catch (e) { if (e.name !== 'NotFoundError') onStatus(`Couldn't connect: ${e.message}`, 'off'); }
   finally { connecting = false; }
@@ -237,9 +255,12 @@ let bigSince = null;
 function breathCue(m) {
   // Over-breathing cue: needs 20 s in a row above the threshold, clears as soon as it drops back.
   if (m?.vr != null && m.vr > D.OVERBREATHE) bigSince ??= now(); else bigSince = null;
-  $('cue').hidden = bigSince == null || now() - bigSince < 20;
+  const hide = bigSince == null || now() - bigSince < 20;
+  if (hide !== $('cue').hidden) note('breathe smaller', hide ? 'hidden' : 'shown');
+  $('cue').hidden = hide;
 }
 function showNums(m) {
+  if (m) run?.screen?.push([r3(now() - run.tStart), r1(m.hr), r1(m.rsa), m.coh == null ? null : r3(m.coh), r1(m.br), m.vr == null ? null : r3(m.vr)]);
   breathCue(m);
   $('nVol').innerHTML = m?.vr != null ? `${m.vr.toFixed(1)}<small>×</small>` : '–';
   $('nRSA').innerHTML = m?.rsa != null ? `${Math.round(m.rsa)} <small>bpm</small>` : '–';
@@ -309,7 +330,7 @@ async function startPractice() {
   beats = beats.filter(b => b.t > t - 5);
   run = {
     kind: 'practice', tStart: t, tin, tout, bpm: settings.bpm, mins: settings.mins, baseline: settings.baseline,
-    tPaced: settings.baseline ? t + 60 : t, anxietyBefore: scaleVal('anxBefore'), samples: [], lastPhase: '', chestLog: [], chestN: 0,
+    tPaced: settings.baseline ? t + 60 : t, anxietyBefore: scaleVal('anxBefore'), samples: [], lastPhase: '', chestLog: [], chestN: 0, ...newRecording(),
   };
   run.pacer = run.baseline ? null : { t0: run.tPaced, tin, tout };
   if (!run.baseline) simPaced(tin, tout, run.tPaced); else simFree();
@@ -332,7 +353,8 @@ function practiceFrame(fromRaf) {
     const ph = inhale ? 'In' : 'Out';
     if (ph !== run.lastPhase) { run.lastPhase = ph; tone(inhale ? 523 : 392, inhale ? 1.2 : 1.6); }
     setPhase('phase', ph); $('count').textContent = settings.show === 'all' ? Math.ceil(inhale ? run.tin - p : run.tin + run.tout - p) : '';
-    document.body.dataset.feel = settings.feel && settings.show !== 'breath' && D.feelAt(t - run.tPaced, run.mins * 60) ? 'on' : '';
+    const feel = settings.feel && settings.show !== 'breath' && D.feelAt(t - run.tPaced, run.mins * 60) ? 'on' : '';
+    if (feel !== (document.body.dataset.feel || '')) { document.body.dataset.feel = feel; note('feel it first', feel || 'off'); }
     setRing('p', D.pacerVolume(t - run.tPaced, run.tin, run.tout), (t - run.tStart) / total);
     if (t >= run.tPaced + run.mins * 60) { finishPractice(false); return; }
   }
@@ -345,7 +367,7 @@ function practiceTick() {
   showNums(m); if (m) run.samples.push(m);
 }
 function finishPractice(early) {
-  clearInterval(run.tick); clearInterval(run.loop); const r = run; run = null; r.tEnd = now(); simFree(); document.body.dataset.feel = '';
+  clearInterval(run.tick); clearInterval(run.loop); note(early ? 'stopped' : 'finished'); const r = run; run = null; r.tEnd = r.tStop = now(); simFree(); document.body.dataset.feel = '';
   setRing('p', 0, 0); sleepScreen(); updateButtons(); bigSince = null; $('cue').hidden = true;
   $('phase').textContent = 'Done'; $('count').textContent = '';
   if (!early) { tone(659, 2.4); setTimeout(() => tone(523, 2.8), 500); }
@@ -376,6 +398,7 @@ function finishPractice(early) {
     artifactPct: r1(100 * pb.filter(b => b.art).length / Math.max(pb.length, 1)), lostSec: Math.round(lost), anxietyBefore: r.anxietyBefore,
   };
   pendingSession = { summary: s, beats: beats.filter(b => b.t >= r.tStart).map(b => [r1(b.t - r.tStart), b.rr, b.art ? 1 : 0]), chest: r.chestLog };
+  stashRaw(s.id, () => recording(r, s.id));
   stash(pendingSession);                       // closing the tab now still keeps the session, just without ratings
   const row = (k, v) => v == null ? '' : `<div><dt>${k}</dt><dd>${v}</dd></div>`;
   $('result').innerHTML = row('Paced', `${s.pacedMin} min`) + row('Swing per breath', s.rsa != null ? `${s.rsa} bpm` : null)
@@ -401,18 +424,37 @@ $('save').onclick = async () => {
   const s = pendingSession; if (!s) return;
   leaveFull();
   s.summary.anxietyAfter = scaleVal('anxAfter'); s.summary.focusAfter = scaleVal('focusAfter');
+  pendingSession = null;                       // before storing: its recording may go up now
   await store(s);
-  pendingSession = null; $('after').hidden = true; $('before').hidden = false; scale('anxBefore');
+  $('after').hidden = true; $('before').hidden = false; scale('anxBefore');
   $('phase').textContent = 'Saved'; syncPractice();
 };
-$('discard').onclick = () => { leaveFull(); if (pendingSession) unstash(pendingSession.summary.id); pendingSession = null; $('after').hidden = true; $('before').hidden = false; scale('anxBefore'); $('phase').textContent = 'Ready'; syncPractice(); };
+$('discard').onclick = () => { leaveFull(); if (pendingSession) { unstash(pendingSession.summary.id); unstashRaw(pendingSession.summary.id); } pendingSession = null; $('after').hidden = true; $('before').hidden = false; scale('anxBefore'); $('phase').textContent = 'Ready'; syncPractice(); };
 
 // Saving: the server is the record; localStorage holds anything the server didn't take, retried on load.
 const pending = () => JSON.parse(localStorage.getItem('bf-pending') || '[]');
 function unstash(id) { localStorage.setItem('bf-pending', JSON.stringify(pending().filter(s => s.summary.id !== id))); }
 function stash(s) {                            // newest copy of a session wins
   if (SIM && !SIM_SAVE) return;
-  localStorage.setItem('bf-pending', JSON.stringify(pending().filter(x => x.summary.id !== s.summary.id).concat(s)));
+  const all = JSON.stringify(pending().filter(x => x.summary.id !== s.summary.id).concat(s));
+  try { localStorage.setItem('bf-pending', all); }
+  catch { for (const id of raws.keys()) localStorage.removeItem(RAW + id); localStorage.setItem('bf-pending', all); }   // out of room: the session matters more than its recording
+}
+// Recordings travel separately and after the session itself, so a failed upload can only cost the recording. They wait in
+// memory, and in localStorage when they fit.
+const RAW = 'bf-raw:', raws = new Map();
+function stashRaw(id, make) {
+  if (SIM && !SIM_SAVE) return;
+  try { const j = JSON.stringify(make()); raws.set(id, j); localStorage.setItem(RAW + id, j); } catch (e) { console.warn('recording kept in memory only', e); }
+}
+function unstashRaw(id) { raws.delete(id); localStorage.removeItem(RAW + id); }
+async function flushRaw() {
+  for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith(RAW) && !raws.has(k.slice(RAW.length))) raws.set(k.slice(RAW.length), localStorage.getItem(k)); }
+  const waiting = new Set(pending().map(p => p.summary.id));
+  for (const [id, j] of [...raws]) {
+    if (waiting.has(id) || pendingSession?.summary.id === id) continue;
+    try { const r = await fetch('api/raw', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: j }); if (r.ok) unstashRaw(id); } catch { }
+  }
 }
 async function store(s) {
   sessions = sessions.filter(x => x.id !== s.summary.id).concat(s.summary);
@@ -422,6 +464,7 @@ async function store(s) {
 }
 async function flush() {
   for (const s of pending()) { try { await api('sessions', s); unstash(s.summary.id); } catch { } }
+  flushRaw();                                  // not waited for: the page doesn't need it
 }
 
 // ---------------- find my rate ----------------
@@ -454,7 +497,7 @@ async function startAssess() {
     steps.push({ kind: 'rest', a: c, b: c + (i < rates.length - 1 ? 120 : 20), after: i }); c += i < rates.length - 1 ? 120 : 20;
   });
   beats = beats.filter(b => b.t > t - 5);
-  run = { kind: 'assess', tStart: t, steps, idx: 0, blocks: [], tEnd: c, lastPhase: '' };
+  run = { kind: 'assess', tStart: t, steps, idx: 0, blocks: [], tEnd: c, lastPhase: '', ...newRecording() };
   $('aIntro').hidden = true; $('aDone').hidden = true; $('aRun').hidden = false; $('aFail').hidden = true;
   run.loop = setInterval(assessFrame, 250);
   simFree(); updateButtons(); requestAnimationFrame(assessFrame);
@@ -497,7 +540,7 @@ function askComfort(i, bpm) {
   $('comfort').hidden = false; $('comfortQ').textContent = `How did ${bpm.toFixed(2).replace(/0$/, '')} / min feel?`;
   $('comfort').querySelectorAll('button').forEach(b => {
     b.setAttribute('aria-pressed', 'false');
-    b.onclick = () => { const blk = (run?.blocks || lastBlocks)[i]; if (blk) blk.comfort = b.dataset.c; $('comfort').hidden = true; if (!run) showAssessResult(lastBlocks, lastAssess); };
+    b.onclick = () => { const blk = (run?.blocks || lastBlocks)[i]; if (blk) blk.comfort = b.dataset.c; note(`felt ${rateText(bpm)}`, b.dataset.c); $('comfort').hidden = true; if (!run) showAssessResult(lastBlocks, lastAssess); };
   });
 }
 let lastBlocks = null, lastAssess = null;
@@ -514,7 +557,7 @@ function syncHint() {
 }
 $('rateHint').querySelector('button').onclick = () => document.querySelector('.tabs [data-view="assess"]').click();
 function endAssess(early) {
-  const r = run; clearInterval(r.loop); run = null; simFree(); sleepScreen(); updateButtons(); setRing('a', 0, 0);
+  note(early ? 'stopped' : 'finished'); const r = run; r.tStop = now(); clearInterval(r.loop); run = null; simFree(); sleepScreen(); updateButtons(); setRing('a', 0, 0);
   $('aRun').hidden = true;
   const scored = r.blocks.filter(b => b.rsa != null).length;
   if (scored < 3) {
@@ -524,13 +567,15 @@ function endAssess(early) {
       $('aFail').textContent = (early ? `Stopped with ${scored} of ${r.steps.filter(s => s.kind === 'paced').length} rates scored; a result needs 3. The recording is saved.` : 'No result.')
         + (lost.length ? ` The heart signal dropped out during ${lost.join(', ')} / min. Check the strap before the next test.` : '');
       $('aFail').hidden = false;
-      store({ summary: { id: `${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-a`, type: 'assessment-incomplete', device: SIM ? 'sim' : 'H10', start: new Date(Date.now() - (now() - r.tStart) * 1000).toISOString(), blocks: r.blocks.map(b => ({ bpm: b.bpm, rsa: r1(b.rsa), comfort: b.comfort || null })) }, beats: beats.filter(b => b.t >= r.tStart).map(b => [r1(b.t - r.tStart), b.rr, b.art ? 1 : 0]) });
+      const id = `${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-a`; stashRaw(id, () => recording(r, id));
+      store({ summary: { id, type: 'assessment-incomplete', device: SIM ? 'sim' : 'H10', start: new Date(Date.now() - (now() - r.tStart) * 1000).toISOString(), blocks: r.blocks.map(b => ({ bpm: b.bpm, rsa: r1(b.rsa), comfort: b.comfort || null })) }, beats: beats.filter(b => b.t >= r.tStart).map(b => [r1(b.t - r.tStart), b.rr, b.art ? 1 : 0]) });
     }
     return;
   }
   tone(659, 2.4); setTimeout(() => tone(523, 2.8), 500);
   const planned = r.steps.filter(s => s.kind === 'paced').length;
   lastBlocks = r.blocks; lastAssess = { partial: r.blocks.length < planned, planned, id: `${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-a`, start: new Date(Date.now() - (now() - r.tStart) * 1000).toISOString(), beats: beats.filter(b => b.t >= r.tStart).map(b => [r1(b.t - r.tStart), b.rr, b.art ? 1 : 0]) };
+  stashRaw(lastAssess.id, () => recording(r, lastAssess.id));
   showAssessResult(lastBlocks, lastAssess);
 }
 function showAssessResult(blocks, meta) {
@@ -690,6 +735,7 @@ document.querySelector('.tabs').onclick = e => {
 (async () => {
   if (!SIM) { try { const s = await api('settings'); if (s && s.bpm) Object.assign(settings, s); } catch { } }
   syncPractice(); updateButtons(); setRing('p', 0, 0);
+  api('version').then(v => { version = v.version; }, () => { });
   await flush();                               // first, so a session recovered from a closed tab is in the list
   try { sessions = await api('sessions'); } catch { sessions = []; }
   sessions.push(...pending().map(p => p.summary).filter(p => !sessions.some(s => s.id === p.id)));

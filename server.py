@@ -6,6 +6,8 @@ Routes (a leading /biofeedback prefix is accepted and stripped, so it works behi
   GET  /fonts/*             fonts
   GET  /api/sessions        session summaries, oldest first
   POST /api/sessions        {summary, beats} -> sessions.jsonl + raw/<id>.json
+  POST /api/raw             a session's recording (strap packets, events) -> raw/<id>.strap.json.gz
+  GET  /api/version         which version of the page this is
   GET  /api/settings        shared settings (resonance rate, ratio, length)
   POST /api/settings        replace settings
   GET  /api/sleep?days=N    nightly HRV + breathing rate from a sleep dashboard (optional)
@@ -13,7 +15,7 @@ Routes (a leading /biofeedback prefix is accepted and stripped, so it works behi
 Settings come from local.json next to this file (see local.example.json); BIOFEEDBACK_* environment variables win.
 Sessions are saved in ./data unless "data" says otherwise.
 """
-import json, os, re, sys, urllib.request, datetime
+import gzip, hashlib, json, os, re, sys, urllib.request, datetime
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -33,6 +35,18 @@ MAX_BODY = 5_000_000
 os.makedirs(os.path.join(DATA, 'raw'), exist_ok=True)
 SESSIONS = os.path.join(DATA, 'sessions.jsonl')
 SETTINGS = os.path.join(DATA, 'settings.json')
+
+
+def version():
+    try:                        # written when deploying from git
+        with open(os.path.join(HERE, 'version.txt')) as f:
+            return f.read().strip()
+    except OSError:
+        h = hashlib.sha256()
+        for name in ('app.js', 'dsp.js', 'h10.js'):
+            with open(os.path.join(WEB, name), 'rb') as f:
+                h.update(f.read())
+        return 'files-' + h.hexdigest()[:8]
 
 
 def read_sessions():
@@ -87,6 +101,8 @@ class Handler(SimpleHTTPRequestHandler):
         path, q = self._strip()
         if path == '/api/sessions':
             return self._json(read_sessions())
+        if path == '/api/version':
+            return self._json({'version': version()})
         if path == '/api/settings':
             try:
                 with open(SETTINGS) as f:
@@ -132,6 +148,17 @@ class Handler(SimpleHTTPRequestHandler):
             body = self._body()
         except (ValueError, json.JSONDecodeError):
             return self._json({'error': 'bad request'}, 400)
+        if path == '/api/raw':
+            sid = str(body.get('id') or '') if isinstance(body, dict) else ''
+            if not re.fullmatch(r'[\w-]{6,64}', sid):
+                return self._json({'error': 'bad id'}, 400)
+            out = os.path.join(DATA, 'raw', sid + '.strap.json.gz')
+            if not os.path.exists(out):
+                tmp = out + '.tmp'
+                with gzip.open(tmp, 'wt') as f:
+                    json.dump(body, f, separators=(',', ':'))
+                os.replace(tmp, out)
+            return self._json({'ok': True})
         if path == '/api/sessions':
             s = body.get('summary') or {}
             sid = str(s.get('id') or '')

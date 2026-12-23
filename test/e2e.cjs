@@ -14,7 +14,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await page.setViewport({ width: W, height: H });
     if (dark) await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]);
     page.on('pageerror', e => errors.push(String(e)));
-    page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    page.on('console', m => { if (m.type() === 'error' && !/ERR_FAILED/.test(m.text()) && !/favicon/.test(m.location().url || '')) errors.push(m.text()); });
     await page.evaluateOnNewDocument(k => { const o = performance.now.bind(performance), s = o(); performance.now = () => s + (o() - s) * k; }, speed);
     await page.goto(base + '?sim=save', { waitUntil: 'networkidle0' });
     return page;
@@ -113,6 +113,18 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const lostId = await page.evaluate(() => JSON.parse(localStorage.getItem('bf-pending'))[0].summary.id);
   page = await open(1);
   if (!await page.evaluate(async id => (await (await fetch('api/sessions')).json()).some(s => s.id === id) && !JSON.parse(localStorage.getItem('bf-pending')).length, lostId)) errors.push('session from a closed tab not recovered');
+
+  // ---- the recording's upload fails: the session is saved anyway, and the recording goes up on the next visit ----
+  page = await open(10); let blocked = 0;
+  await page.setRequestInterception(true);
+  page.on('request', r => { if (r.url().endsWith('api/raw')) { blocked++; r.abort(); } else r.continue(); });
+  await practice(false); await page.click('#save'); await sleep(800);
+  const kept = await page.evaluate(() => ({ raw: Object.keys(localStorage).filter(k => k.startsWith('bf-raw:')).map(k => [k.slice(7), localStorage[k].length]), pending: JSON.parse(localStorage.getItem('bf-pending')).length }));
+  const inList = await page.evaluate(async id => (await (await fetch('api/sessions')).json()).some(s => s.id === id), kept.raw[0]?.[0]);
+  console.log('upload blocked:', blocked, JSON.stringify(kept), 'session saved:', inList);
+  if (!blocked || kept.raw.length !== 1 || kept.pending || !inList) errors.push('a failed recording upload was not handled');
+  await open(1); await sleep(800);
+  if (await page.evaluate(() => Object.keys(localStorage).some(k => k.startsWith('bf-raw:')))) errors.push('recording not sent on the next visit');
 
   // ---- rate test stopped early: after one rate it says why, after three it gives a result ----
   for (const n of [1, 3]) {

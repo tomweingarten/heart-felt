@@ -1,6 +1,8 @@
 // node test/dsp.test.mjs  — checks the DSP against synthetic data with known answers.
 import * as D from '../web/dsp.js';
 import { SimBody, SIM_RESONANCE } from '../web/sim.js';
+import { H10, hrPacket, accPacket } from '../web/h10.js';
+import { replay } from '../tools/replay.mjs';
 
 let fails = 0;
 const ok = (cond, msg) => { console.log((cond ? 'PASS ' : 'FAIL ') + msg); if (!cond) fails++; };
@@ -234,6 +236,25 @@ for (const [name, first] of [['extra', [900, 900, 450, 450]], ['missed', [900, 9
   ok(Math.abs(D.rmssd(cut) / D.rmssd(beats) - 1) < 0.05, 'gaps: HRV unchanged by a dropout');
   const alt = Array.from({ length: 40 }, (_, i) => ({ t: i, rr: 1000 + (i % 2) * 20 + i * 5, art: i === 20 }));
   ok(Math.abs(D.rmssd(alt) - Math.sqrt((19 * 25 ** 2 + 18 * 15 ** 2) / 37)) < 1, 'HRV: beats either side of a corrected one are not compared');
+}
+
+// Recording: replaying the packets, with late arrivals and a reconnect, gives exactly what the page had.
+{
+  const body = new SimBody({ seed: 5, artifacts: 0.05 }), live = { beats: [], acc: [] }, packets = [], cleaner = new D.RRCleaner(); let at = 0;
+  const strap = new H10({ onBeat: b => live.beats.push(...D.cleanBeats(cleaner, b)), onAcc: s => live.acc.push(...s),
+    onPacket: (k, v) => packets.push([Math.round(at * 1000) / 1000, k, v ? Buffer.from(new Uint8Array(v.buffer)).toString('base64') : '']) });
+  strap.now = () => Math.round(at * 1000) / 1000;
+  const send = (k, v) => { strap.onPacket(k, v); k === 'open' ? strap._resetClocks() : k === 'hr' ? strap._hr(v) : strap._accData(v); };
+  send('open');
+  for (let t = 1; t < 120; t++) {
+    if (t === 60) send('open');
+    at = t + 0.3 * Math.abs(Math.sin(t * 7));
+    for (const b of body.beatsUntil(t)) if (t < 50 || t > 60) send('hr', hrPacket(b.rr));
+    const a = body.accUntil(t - 1, t); if (t < 50 || t > 60) send('acc', accPacket(a));
+  }
+  const got = replay({ packets });
+  ok(live.beats.length > 80 && JSON.stringify(got.beats) === JSON.stringify(live.beats), `recording: ${got.beats.length} beats replay exactly`);
+  ok(live.acc.length > 2500 && JSON.stringify(got.acc) === JSON.stringify(live.acc), `recording: ${got.acc.length} chest samples replay exactly`);
 }
 
 // 7. rateToTimes

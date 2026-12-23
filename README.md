@@ -25,13 +25,14 @@ No strap? Open `http://localhost:8093/?sim` for a simulated one; nothing is save
 
 Web Bluetooth needs `localhost` or https, so put the server behind an https proxy to use it from another device. It has no login: anyone who can reach it can read and add sessions. A `/biofeedback` path prefix is accepted.
 
-Sessions are saved as files in `data/` and stay on your machine. To change the folder or port, or to chart nightly numbers from a sleep dashboard, copy `local.example.json` to `local.json` and keep the lines you need. The dashboard must answer `/api/timeline?start=YYYY-MM-DD&limit=N` with a list of `{date, hrv_rmssd, resp_rate, resting_hr}`. `deploy/heart-felt.service` is an example systemd unit.
+Sessions are saved as files in `data/` and stay on your machine. Each session also keeps a recording in `data/raw/<id>.strap.json.gz`: the strap's packets as sent, connection drops, cues and the numbers shown, so results can be worked out again when the maths improves. To change the folder or port, or to chart nightly numbers from a sleep dashboard, copy `local.example.json` to `local.json` and keep the lines you need. The dashboard must answer `/api/timeline?start=YYYY-MM-DD&limit=N` with a list of `{date, hrv_rmssd, resp_rate, resting_hr}`. `deploy/heart-felt.service` is an example systemd unit.
 
 ## How it works
 
 - `web/h10.js`: Bluetooth. Beat intervals come from the standard heart rate service, chest movement from Polar's accelerometer stream.
 - `web/dsp.js`: the maths, with no page code. Beat cleaning, HRV, breathing, rate ranking.
 - `web/sim.js`: a simulated body with a resonance at 5.25 breaths a minute.
+- `tools/replay.mjs`: runs a saved recording through the current code again.
 - `server.py`: static files and the session log, standard library only.
 
 Two things learned from a real strap:

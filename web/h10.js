@@ -2,7 +2,8 @@
 //   * Standard Heart Rate service: HR + RR intervals (1/1024 s units).
 //   * Polar Measurement Data (PMD) service: chest accelerometer at 25 Hz, used to measure actual breathing.
 //     Best-effort: if it fails, everything still works on RR alone and breathing falls back to the pacer.
-// Emits: onBeat({t, rr}) with t in performance.now() seconds; onAcc([{t,x,y,z}]); onStatus(text, state).
+// Emits: onBeat({t, rr}) with t in performance.now() seconds; onAcc([{t,x,y,z}]); onStatus(text, state);
+//   onPacket(kind, DataView): every notification exactly as sent ('hr' or 'acc'), and 'open' for each new connection.
 
 import { ArrivalClock } from './dsp.js';
 
@@ -25,8 +26,8 @@ export const H10_TIMING = { firstBeat: 8000, stall: 8000, watch: 2000, retry: 15
 //   * disconnect events are ignored while a connect or reconnect is already in progress (one loop at a time);
 //   * a watchdog treats a connected strap that has gone quiet as lost and reconnects it.
 export class H10 {
-  constructor({ onBeat, onAcc, onStatus }) {
-    Object.assign(this, { onBeat, onAcc, onStatus });
+  constructor({ onBeat, onAcc, onStatus, onPacket }) {
+    Object.assign(this, { onBeat, onAcc, onStatus, onPacket });
     this.device = null; this._resetClocks(); this.wantConnected = false; this.battery = null;
     this.busy = false; this.lastData = 0; this.watch = null;
   }
@@ -60,10 +61,10 @@ export class H10 {
   async _open() {
     this.onStatus?.('Connecting…', 'busy');
     const server = await this.device.gatt.connect();
-    this._resetClocks();
+    this._resetClocks(); this.onPacket?.('open');
     let first; const beat = new Promise(r => { first = r; });
     const hr = await (await server.getPrimaryService('heart_rate')).getCharacteristic('heart_rate_measurement');
-    hr.oncharacteristicvaluechanged = e => { this.lastData = this.now(); first(); this._hr(e.target.value); };   // property: reconnects must not stack handlers
+    hr.oncharacteristicvaluechanged = e => { this.lastData = this.now(); first(); this.onPacket?.('hr', e.target.value); this._hr(e.target.value); };   // property: reconnects must not stack handlers
     await hr.startNotifications();
     try {
       const b = await (await server.getPrimaryService('battery_service')).getCharacteristic('battery_level');
@@ -77,7 +78,7 @@ export class H10 {
       const reply = new Promise(res => { ctl.oncharacteristicvaluechanged = e => { if (e.target.value.getUint8(0) === 0xF0) res(e.target.value); }; setTimeout(() => res(null), 3000); });
       await ctl.startNotifications();
       try { await ctl.readValue(); } catch { }           // feature read, as the Polar SDK does before starting a stream
-      data.oncharacteristicvaluechanged = e => this._accData(e.target.value);
+      data.oncharacteristicvaluechanged = e => { this.onPacket?.('acc', e.target.value); this._accData(e.target.value); };
       await data.startNotifications();
       await ctl.writeValueWithResponse(ACC_START);
       const r = await reply;
@@ -184,19 +185,28 @@ export function deltaFrame(v, i, bits) {
   return out;
 }
 
+// The same readings as the strap would send them, so simulated sessions leave a recording too.
+export function hrPacket(rr) {
+  const v = new DataView(new ArrayBuffer(4)); v.setUint8(0, 0x10); v.setUint8(1, Math.min(255, Math.round(60000 / rr))); v.setUint16(2, Math.round(rr * 1.024), true); return v;
+}
+export function accPacket(a) {
+  const v = new DataView(new ArrayBuffer(10 + 6 * a.length)); v.setUint8(0, 2); v.setBigUint64(1, BigInt(Math.round(a[a.length - 1].t * 1e9)), true); v.setUint8(9, 1);
+  a.forEach((s, i) => ['x', 'y', 'z'].forEach((k, j) => v.setInt16(10 + 6 * i + 2 * j, Math.round(s[k]), true))); return v;
+}
+
 // Same interface, driven by the simulated body (?sim in the URL).
 export class SimH10 {
-  constructor({ onBeat, onAcc, onStatus }, body) {
-    Object.assign(this, { onBeat, onAcc, onStatus, body }); this.timer = null; this.acc = true;
+  constructor({ onBeat, onAcc, onStatus, onPacket }, body) {
+    Object.assign(this, { onBeat, onAcc, onStatus, onPacket, body }); this.timer = null; this.acc = true;
   }
   async connect() {
     const t0 = performance.now() / 1000; this.t0 = t0; this.last = 0;
-    this.body.setFree(14);
+    this.body.setFree(14); this.onPacket?.('open');
     this.timer = setInterval(() => {
       const t = performance.now() / 1000 - t0;
-      for (const b of this.body.beatsUntil(t)) this.onBeat?.({ t: b.t + t0, rr: b.rr });
+      for (const b of this.body.beatsUntil(t)) { this.onPacket?.('hr', hrPacket(b.rr)); this.onBeat?.({ t: b.t + t0, rr: b.rr }); }
       const a = this.body.accUntil(this.last, t).map(s => ({ ...s, t: s.t + t0 }));
-      this.last = t; if (a.length) this.onAcc?.(a);
+      this.last = t; if (a.length) { this.onPacket?.('acc', accPacket(a)); this.onAcc?.(a); }
     }, 250);
     this.onStatus?.('Simulated strap', 'on');
   }

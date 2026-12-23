@@ -80,6 +80,13 @@ export class RRCleaner {
   }
 }
 
+// One beat from the strap in, 0-3 cleaned beats out, oldest first. A push can return several (a split or held one):
+// the last ends when this beat did, the others before it.
+export function cleanBeats(cleaner, b) {
+  let t = b.t;
+  return cleaner.push(b.rr).filter(c => c.rr).reverse().map(c => { const x = { t, rr: Math.round(c.rr), art: c.art }; t -= c.rr / 1000; return x; }).reverse();
+}
+
 // ---------- strap time -> page time ----------
 // Data can arrive late but never early, so the smallest (arrival - strap time) seen lately is the true offset between
 // the two clocks; anything above it is Bluetooth or batching delay. Keeps a 30 s window so slow clock drift is followed.
