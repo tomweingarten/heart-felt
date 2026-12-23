@@ -37,6 +37,7 @@ Sessions are saved as files in `data/` and stay on your machine. Each session al
 
 Two things learned from a real strap:
 
+- **The H10 reports heartbeats late**, by about 1.8 s, while chest samples arrive almost at once. Each beat jolts the accelerometer, so `beatDelay` measures the difference and takes it out before comparing heart and breath.
 - **Don't count samples to tell the time.** The "25 Hz" accelerometer rate is nominal, and a small error adds up to a visible lag. `ArrivalClock` uses the strap's own timestamps, lined up with the page through the smallest recent delay.
 - **Slow breathing looks like noise to a beat filter.** The heart can slow by 30-40% within one beat late in an out-breath. A jump that large is only replaced if the next beat doesn't back it up.
 

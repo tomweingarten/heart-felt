@@ -42,7 +42,7 @@ function onPacket(kind, v) {
   if (!run && packets.length > 400) packets = packets.filter(p => p[0] > now() - 60);
 }
 function note(name, value = '') { run?.events?.push([r3(now() - run.tStart), name, value]); }
-const newRecording = () => ({ events: [[0, 'strap', strapNow]], screen: [], began: Date.now() });
+const newRecording = () => ({ late: [], events: [[0, 'strap', strapNow]], screen: [], began: Date.now() });
 function recording(r, id) {
   const end = r.tStop, t = x => r3(x - r.tStart);
   return { v: 1, id, app: version, browser: navigator.userAgent, device: SIM ? 'sim' : 'H10', start: new Date(r.began).toISOString(), end: t(end), settings: { ...settings },
@@ -161,8 +161,9 @@ function setPhase(id, text) {
 
 // ---------------- live chart (canvas) ----------------
 // Last 60 s of heart rate over the breath guide; the guide runs 8 s ahead so the next breath is visible.
+// Beats are drawn when they happened, not when the strap reported them, so the heart line ends about 2 s short of "now".
 // Pale wave = the guide. Green line = your chest movement. Orange line = heart rate.
-const view = { lo: null, hi: null, t: 0 };
+const view = { lo: null, hi: null, t: 0, late: D.BEATS_LATE };
 let chest = null, chestAt = 0, chestEnd = 0;     // latest breath trace; chestEnd moves smoothly although samples arrive in bursts
 function updateChest(pacer, t1) {
   if (!pacer || !run) { chest = null; chestEnd = 0; return; }
@@ -199,12 +200,14 @@ function drawLive(canvas, pacer) {
     g.lineTo(X(t1 + ahead), base); g.closePath();
     const f = g.createLinearGradient(0, airY(1), 0, base); f.addColorStop(0, col('--air-fill')); f.addColorStop(1, col('--air-none')); g.fillStyle = f; g.fill();
   }
+  if (big) { g.strokeStyle = col('--ink-soft'); g.globalAlpha = .45; g.lineWidth = 1; g.beginPath(); g.moveTo(X(t1), 6); g.lineTo(X(t1), base); g.stroke(); g.globalAlpha = 1; }
   updateChest(pacer, t1);
   if (chest) {
     const p = []; chest.v.forEach((v, i) => { const t = chest.t0 + (i + .5) / chest.fs; if (t >= t0 - 1 && t <= chestEnd) p.push([X(t), airY(Math.max(-.05, Math.min(1.08, v)))]); });
     curve(g, p); g.strokeStyle = col('--air'); g.lineWidth = 1.6 * u; g.stroke();
   }
-  const pts = beats.filter(b => b.t >= t0 - 3).map(b => [b.t, 60000 / b.rr]);
+  view.late += (beatsLate() - view.late) * .01;     // a new measurement slides in unnoticed
+  const pts = beats.filter(b => b.t - view.late >= t0 - 3).map(b => [b.t - view.late, 60000 / b.rr]);
   let Y = null;
   if (pts.length > 1) {
     let lo = Math.min(...pts.map(p => p[1])), hi = Math.max(...pts.map(p => p[1]));
@@ -230,7 +233,8 @@ function drawLive(canvas, pacer) {
   g.font = `${10 * u}px ${col('--mono')}`; g.fillStyle = col('--ink-soft'); g.textAlign = 'right';
   if (Y) { if (!big || settings.show === 'all') for (let v = Math.ceil(view.lo / 10) * 10; v <= view.hi; v += 10) if (Y(v) > 9 * u && Y(v) < base) g.fillText(v, padL - 6 * u, Y(v) + 3 * u); }
   else { g.textAlign = 'center'; g.fillText(connected ? 'Waiting for heartbeats…' : 'Connect the strap to see your heart rate', W / 2, H / 2); }
-  if (!big) { g.textAlign = 'left'; g.fillText('−60 s', padL, H - 4); g.textAlign = 'right'; g.fillText('now', X(t1) + 12 * u, H - 4); }
+  if (!big) { g.textAlign = 'left'; g.fillText('−60 s', padL, H - 4); }
+  g.textAlign = 'center'; g.fillText('now', X(t1), H - (big ? 2 : 4));
 }
 function liveLoop() {
   const c = run?.kind === 'assess' ? $('aChart') : $('chart');
@@ -239,6 +243,10 @@ function liveLoop() {
 }
 requestAnimationFrame(liveLoop);
 
+// How late the strap reports beats: measured every 10 s from the last 100 s, the session's middle value counts.
+const beatsLate = () => { const v = [...(run?.late || [])].sort((a, b) => a - b); return v[v.length >> 1] ?? D.BEATS_LATE; };
+setInterval(() => { if (run) { const t = now(), d = D.beatDelay(beats, acc, t - 100, t); if (d != null) run.late.push(d); } }, 10000);
+
 // Rolling metrics, once a second during a run.
 function metrics(pacer, since) {
   const t1 = now(), t0 = Math.max(since, t1 - 64);
@@ -246,7 +254,7 @@ function metrics(pacer, since) {
   const hr = D.hrSeries(beats, t0, t1);
   const gaps = D.beatGaps(beats, t0, t1), coh = gaps.length ? null : D.coherence(hr);
   const rsa = pacer ? D.rsaAmplitude(D.hrSeries(beats, Math.max(since, t1 - 60), t1), Math.max(since, t1 - 60) - pacer.t0, pacer.tin, pacer.tout, D.FS, gaps.map(g => g.map(x => x - pacer.t0))) : null;
-  const br = D.breathing(acc, Math.max(since, t1 - 45), t1);
+  const br = D.breathing(acc, Math.max(since, t1 - 45), t1, D.FS, pacer ? pacer.tin + pacer.tout : 0);
   return { coh: coh?.fraction ?? null, rsa, br: br?.rate ?? null, vr: pacer ? D.ventRatio(br, restVent()) : null, hr: D.meanHR(beats.filter(b => b.t > t1 - 10)) };
 }
 // Resting air-per-minute baseline: this session's resting minute only. On another day the strap sits differently.
@@ -367,7 +375,7 @@ function practiceTick() {
   showNums(m); if (m) run.samples.push(m);
 }
 function finishPractice(early) {
-  clearInterval(run.tick); clearInterval(run.loop); note(early ? 'stopped' : 'finished'); const r = run; run = null; r.tEnd = r.tStop = now(); simFree(); document.body.dataset.feel = '';
+  const late = beatsLate(), measured = run.late.length > 0; clearInterval(run.tick); clearInterval(run.loop); note(early ? 'stopped' : 'finished'); const r = run; run = null; r.tEnd = r.tStop = now(); simFree(); document.body.dataset.feel = '';
   setRing('p', 0, 0); sleepScreen(); updateButtons(); bigSince = null; $('cue').hidden = true;
   $('phase').textContent = 'Done'; $('count').textContent = '';
   if (!early) { tone(659, 2.4); setTimeout(() => tone(523, 2.8), 500); }
@@ -379,19 +387,19 @@ function finishPractice(early) {
   const hr = D.hrSeries(beats, r.tPaced + 30, r.tEnd);
   const median = k => { const v = r.samples.map(s => s[k]).filter(x => x != null).sort((a, b) => a - b); return v.length ? v[v.length >> 1] : null; };
   const mean = k => { const v = r.samples.map(s => s[k]).filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
-  const vol = hr && Float64Array.from({ length: hr.length }, (_, i) => D.pacerVolume(30 + i / D.FS, r.tin, r.tout));
   // Time without heartbeats is left out of every number; the phase comes from the longest unbroken stretch.
   const gaps = D.beatGaps(beats, r.tPaced, r.tEnd), lost = gaps.reduce((a, [p, q]) => a + q - p, 0);
   let clean = [0, 0], from = r.tPaced + 30;
   for (const [p, q] of [...gaps, [r.tEnd, r.tEnd]]) { if (p - from > clean[1] - clean[0]) clean = [from, p]; from = Math.max(from, q); }
   const at = clean.map(x => Math.round((x - r.tPaced - 30) * D.FS));
-  const ph = hr && at[1] > at[0] ? D.phaseAt(hr.subarray(...at), vol.subarray(...at), 1 / (r.tin + r.tout)) : null;
+  const breath = Float64Array.from({ length: hr?.length || 0 }, (_, i) => D.pacerVolume(30 + i / D.FS - late, r.tin, r.tout));   // the guide when those beats happened
+  const ph = hr && at[1] > at[0] ? D.phaseAt(hr.subarray(...at), breath.subarray(...at), 1 / (r.tin + r.tout)) : null;
   const s = {
     id: `${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-p`, type: 'practice', device: SIM ? 'sim' : 'H10',
     start: new Date(Date.now() - (r.tEnd - r.tStart) * 1000).toISOString(), pacedMin: r1(paced / 60),
     bpm: r.bpm, tin: r.tin, tout: r.tout,
     rsa: r1(D.rsaAmplitude(hr, 30, r.tin, r.tout, D.FS, gaps.map(g => g.map(x => x - r.tPaced)))), coherence: mean('coh') == null ? null : r1(mean('coh') * 100), breathRate: r1(median('br')),
-    phase: ph == null ? null : Math.round(ph),
+    phase: ph == null ? null : Math.round(ph), beatsLate: measured ? Math.round(late * 100) / 100 : null,
     pacedHR: r1(D.meanHR(pb)), pacedRMSSD: r1(D.rmssd(pb)),
     restHR: r1(D.meanHR(base)), restRMSSD: r1(D.rmssd(base)), restBreath: r.baseline ? r1(r.restBreath) : null, restMethod: r.restBreath ? 'breaths' : null, restVent: r.restVent ? Math.round(r.restVent * 100) / 100 : null,
     ventRatio: r1(mean('vr')), bigBreathPct: Math.round(100 * r.samples.filter(x => x.vr != null && x.vr > D.OVERBREATHE).length / Math.max(r.samples.filter(x => x.vr != null).length, 1)),
@@ -507,8 +515,7 @@ function assessFrame() {
   const t = now(); let st = run.steps[run.idx];
   if (t >= st.b) {
     if (st.kind === 'paced') {
-      const blk = D.scoreBlock(beats, st.a, st.b, st.tin, st.tout, acc);
-      run.blocks.push(blk ? { ...blk, bpm: st.bpm } : { bpm: st.bpm, rsa: null });
+      run.blocks.push({ bpm: st.bpm, rsa: null }); run.unscored = st;      // scored below, once its last beats are in
       askComfort(run.blocks.length - 1, st.bpm);
     }
     run.idx++;
@@ -517,6 +524,7 @@ function assessFrame() {
     if (st.kind === 'paced') { $('comfort').hidden = true; run.pacer = { t0: st.a, tin: st.tin, tout: st.tout }; simPaced(st.tin, st.tout, st.a); }
     else { run.pacer = null; simFree(); tone(330, 2); }
   }
+  if (run.unscored && t >= run.unscored.b + 4) scoreLast(run);
   const nPaced = run.steps.filter(s => s.kind === 'paced').length, k = run.steps.slice(0, run.idx + 1).filter(s => s.kind === 'paced').length;
   const prog = (t - run.tStart) / (run.tEnd - run.tStart);
   // The heart line is hidden in the test, so a strap that has stopped sending must be said out loud.
@@ -535,6 +543,11 @@ function assessFrame() {
     setRing('a', 0, prog);
   }
   if (typeof arguments[0] === 'number') requestAnimationFrame(assessFrame);
+}
+function scoreLast(r) {
+  const st = r.unscored; if (!st) return; r.unscored = null;
+  const late = D.beatDelay(beats, acc, st.a, st.b) ?? beatsLate();
+  Object.assign(r.blocks[r.blocks.length - 1], D.scoreBlock(beats, st.a, st.b, st.tin, st.tout, acc, late), { bpm: st.bpm, late });
 }
 function askComfort(i, bpm) {
   $('comfort').hidden = false; $('comfortQ').textContent = `How did ${bpm.toFixed(2).replace(/0$/, '')} / min feel?`;
@@ -557,7 +570,7 @@ function syncHint() {
 }
 $('rateHint').querySelector('button').onclick = () => document.querySelector('.tabs [data-view="assess"]').click();
 function endAssess(early) {
-  note(early ? 'stopped' : 'finished'); const r = run; r.tStop = now(); clearInterval(r.loop); run = null; simFree(); sleepScreen(); updateButtons(); setRing('a', 0, 0);
+  scoreLast(run); note(early ? 'stopped' : 'finished'); const r = run; r.tStop = now(); clearInterval(r.loop); run = null; simFree(); sleepScreen(); updateButtons(); setRing('a', 0, 0);
   $('aRun').hidden = true;
   const scored = r.blocks.filter(b => b.rsa != null).length;
   if (scored < 3) {
@@ -585,7 +598,7 @@ function showAssessResult(blocks, meta) {
   const unrated = blocks.some(b => b.rsa != null && !b.comfort);
   // Kept at once, so a 19-minute test survives Back or a closed tab; sent when every rate has been rated or you leave.
   const rec = { summary: { id: meta.id, type: 'assessment', device: SIM ? 'sim' : 'H10', start: meta.start, recommended: best?.bpm ?? null, ...(meta.partial ? { partial: true } : {}), ratioIn: settings.ratioIn,
-    blocks: blocks.map(b => ({ bpm: b.bpm, rsa: r1(b.rsa), coherence: b.coherence == null ? null : r1(b.coherence * 100), phase: b.phase == null ? null : Math.round(b.phase), breathRate: r1(b.breathRate), comfort: b.comfort || null, artifactPct: r1((b.artifacts || 0) * 100) })) },
+    blocks: blocks.map(b => ({ bpm: b.bpm, rsa: r1(b.rsa), coherence: b.coherence == null ? null : r1(b.coherence * 100), phase: b.phase == null ? null : Math.round(b.phase), beatsLate: b.late == null ? null : Math.round(b.late * 100) / 100, breathRate: r1(b.breathRate), comfort: b.comfort || null, artifactPct: r1((b.artifacts || 0) * 100) })) },
     beats: meta.beats };
   const save = async () => { if (meta.saved) return; meta.saved = true; await store(rec); renderHistory(); syncHint(); };
   if (!unrated) save(); else if (!meta.saved) stash(rec);

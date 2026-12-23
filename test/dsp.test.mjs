@@ -257,6 +257,29 @@ for (const [name, first] of [['extra', [900, 900, 450, 450]], ['missed', [900, 9
   ok(live.acc.length > 2500 && JSON.stringify(got.acc) === JSON.stringify(live.acc), `recording: ${got.acc.length} chest samples replay exactly`);
 }
 
+// Late beats: the delay is found from the jolts, is refused when nothing stands out, and is taken out of the phase.
+{
+  const body = new SimBody({ seed: 9 }); body.setPaced(4.8, 7.2, 0);
+  const beats = body.beatsUntil(130), acc = body.accUntil(0, 130), late = beats.map(b => ({ ...b, t: b.t + 1.8 }));
+  const d = D.beatDelay(late, acc, 0, 120);
+  ok(Math.abs(d - 1.8) < 0.08, `late beats: ${d?.toFixed(2)} s ~ 1.8`);
+  ok(D.beatDelay(late, acc.map(s => ({ ...s, z: 30 })), 0, 120) === null, 'late beats: no jolts, no answer');
+  const even = Array.from({ length: 140 }, (_, i) => ({ t: i, rr: 1000 })), tick = acc.map(s => ({ ...s, z: 30 + (s.t % 1 < 0.04 ? 14 : 0) }));
+  ok(D.beatDelay(even, tick, 0, 120) === null, 'late beats: a perfectly even pulse is ambiguous, no answer');
+  const p = (b, l) => D.scoreBlock(b, 0, 120, 4.8, 7.2, acc, l).phase, want = p(beats, 0);
+  ok(Math.abs(p(late, d) - want) < 5 && Math.abs(p(late, 0) - want) > 45, `late beats: phase ${p(late, d).toFixed(0)} ~ ${want.toFixed(0)}, uncorrected ${p(late, 0).toFixed(0)}`);
+}
+
+// A second bump during each exhale is not a second breath, and really breathing twice per guide still shows.
+{
+  const chest = f => Array.from({ length: 1500 }, (_, i) => { const t = i / 25; return { t, x: f(t), y: 0, z: 0 }; }), w = 2 * Math.PI / 12;
+  const bump = D.breathing(chest(t => -20 * Math.cos(w * t) - 20 * Math.cos(2 * w * t)), 5, 60, 4, 12), plain = D.breathing(chest(t => -20 * Math.cos(w * t)), 5, 60, 4, 12);
+  ok(Math.abs(bump.perMin - 5) < 0.4 && Math.abs(bump.rate - 5) < 0.6, `exhale bump: ${bump.perMin.toFixed(1)} / min ~ 5`);
+  ok(Math.abs(plain.size - 40) < 2, `paced breath size ${plain.size.toFixed(1)} ~ 40, not shrunk by smoothing`);
+  const twice = D.breathing(chest(t => -20 * Math.cos(2 * w * t)), 5, 60, 4, 12);
+  ok(Math.abs(twice.perMin - 10) < 0.6, `breathing twice per guide: ${twice.perMin.toFixed(1)} / min ~ 10`);
+}
+
 // 7. rateToTimes
 {
   const { tin, tout } = D.rateToTimes(5.5);

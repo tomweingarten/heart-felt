@@ -7,7 +7,7 @@ export class SimBody {
   constructor({ base = 64, seed = 1, artifacts = 0.01 } = {}) {
     this.base = base; this.artifacts = artifacts; this.seed = seed;
     this.tBeat = 0; this.mode = null;            // mode: {kind:'paced', tin, tout, t0} or {kind:'free', bpm}
-    this.vHist = [];                             // recent breath volume, for lag
+    this.beatTimes = [];                         // each beat jolts the strap a little
     this.overbreathe = 1;                        // >1: paced breaths move more air per minute than free breathing (tests the breath-size cue)
   }
   rand() { this.seed = (this.seed * 16807) % 2147483647; return this.seed / 2147483647; }
@@ -45,6 +45,7 @@ export class SimBody {
         out.push({ t: this.tBeat - rr / 2000, rr: rr * 0.45 }, { t: this.tBeat, rr: rr * 0.55 });
       } else out.push({ t: this.tBeat, rr });
     }
+    this.beatTimes = this.beatTimes.concat(out.map(b => b.t)).slice(-400);
     return out;
   }
   // Chest movement per breath: at rest 8 units; paced, deep enough that air moved per minute is ~1.15x rest
@@ -54,7 +55,7 @@ export class SimBody {
   accUntil(t0, t1, fs = 25) {
     const out = [];
     for (let t = Math.ceil(t0 * fs) / fs; t < t1; t += 1 / fs)
-      out.push({ t, x: 2 * this.gauss(), y: -1000 - this.breathAmp() * this.volume(t) + 2 * this.gauss(), z: 30 + 2 * this.gauss() });
+      out.push({ t, x: 2 * this.gauss(), y: -1000 - this.breathAmp() * this.volume(t) + 2 * this.gauss(), z: 30 + 2 * this.gauss() + (this.beatTimes.some(b => t >= b && t < b + 0.04) ? 14 : 0) });
     return out;
   }
 }

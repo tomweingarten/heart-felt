@@ -195,16 +195,18 @@ export function accPacket(a) {
 }
 
 // Same interface, driven by the simulated body (?sim in the URL).
+const SIM_LATE = 1.8;                  // s, how late the real strap reports a beat
 export class SimH10 {
   constructor({ onBeat, onAcc, onStatus, onPacket }, body) {
     Object.assign(this, { onBeat, onAcc, onStatus, onPacket, body }); this.timer = null; this.acc = true;
   }
   async connect() {
-    const t0 = performance.now() / 1000; this.t0 = t0; this.last = 0;
+    const t0 = performance.now() / 1000; this.t0 = t0; this.last = 0; let held = [];
     this.body.setFree(14); this.onPacket?.('open');
     this.timer = setInterval(() => {
       const t = performance.now() / 1000 - t0;
-      for (const b of this.body.beatsUntil(t)) { this.onPacket?.('hr', hrPacket(b.rr)); this.onBeat?.({ t: b.t + t0, rr: b.rr }); }
+      held.push(...this.body.beatsUntil(t));
+      while (held.length && held[0].t + SIM_LATE <= t) { const b = held.shift(); this.onPacket?.('hr', hrPacket(b.rr)); this.onBeat?.({ t: b.t + t0 + SIM_LATE, rr: b.rr }); }
       const a = this.body.accUntil(this.last, t).map(s => ({ ...s, t: s.t + t0 }));
       this.last = t; if (a.length) { this.onPacket?.('acc', accPacket(a)); this.onAcc?.(a); }
     }, 250);

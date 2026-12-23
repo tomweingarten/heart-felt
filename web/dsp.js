@@ -103,6 +103,33 @@ export class ArrivalClock {
   }
 }
 
+// ---------- how late the beats are ----------
+// The strap reports a heartbeat well after it happens (about 1.8 s on an H10), while chest samples arrive almost at once.
+// Each beat also jolts the accelerometer, so sliding the beats back until they sit on the jolts measures the difference.
+// Returns seconds to subtract from beat times, or null when no single delay stands out (a very even pulse fits one beat
+// early or late just as well, and movement hides the jolts).
+export function beatDelay(beats, acc, t0, t1) {
+  const STEP = 0.04, LO = -0.4, HI = 4, m = Math.ceil((t1 - t0) / STEP), jolt = new Float32Array(m).fill(NaN);
+  for (let i = 2; i < acc.length - 2; i++) {
+    const k = Math.floor((acc[i].t - t0) / STEP + 1e-6); if (k < 0 || k >= m) continue;
+    let e = 0; for (const ax of ['x', 'y', 'z']) { const d = acc[i][ax] - (acc[i - 2][ax] + acc[i - 1][ax] + acc[i + 1][ax] + acc[i + 2][ax]) / 4; e += d * d; }
+    jolt[k] = Math.sqrt(e);
+  }
+  const got = [...jolt].filter(x => x === x).sort((a, b) => a - b), bt = beats.filter(b => !b.art && b.t >= t0 + HI && b.t <= t1 + LO).map(b => b.t);
+  if (bt.length < 30 || got.length < m * 0.7) return null;
+  const top = 3 * got[Math.floor(got.length * 0.9)], fit = [];        // one knock on the strap mustn't outvote the heart
+  for (let L = LO; L <= HI + 1e-9; L += STEP) {
+    let s = 0, c = 0; for (const t of bt) { const v = jolt[Math.floor((t - L - t0) / STEP + 1e-6)]; if (v === v) { s += Math.min(v, top); c++; } }
+    fit.push(c ? s / c : 0);
+  }
+  const sm = fit.map((v, i) => ((fit[i - 1] ?? v) + v + (fit[i + 1] ?? v)) / 3), mean = sm.reduce((a, b) => a + b, 0) / sm.length;
+  const k = sm.indexOf(Math.max(...sm)), rival = Math.max(...sm.filter((_, i) => Math.abs(i - k) * STEP > 0.4));
+  if (k === 0 || k === sm.length - 1 || sm[k] < 1.15 * mean || sm[k] - mean < 1.25 * (rival - mean)) return null;
+  return LO + k * STEP;
+}
+
+export const BEATS_LATE = 1.8;         // s, as measured on an H10; used until a session has its own measurement
+
 // ---------- signal gaps ----------
 // Stretches of [t0, t1] with no heartbeats for over 3 s: [[from, to], ...]. hrSeries draws a straight line across
 // them, which reads as "no swing", so anything measured from the series has to leave them out.
@@ -316,7 +343,9 @@ export function feelAt(p, total) {
 
 // acc: [{t, x, y, z}] at any rate. Picks the axis that moves most in the breathing band, resamples to fs.
 // Returns {rate (breaths/min), series, t0} or null. Sign is unknown (strap orientation): callers align it.
-export function breathing(acc, t0, t1, fs = FS) {
+// cycle: seconds per breath of the pacer, when there is one. The chest can settle with a second small bump during a long
+// exhale; without this it counts as another breath and doubles the air per minute.
+export function breathing(acc, t0, t1, fs = FS, cycle = 0) {
   if (!acc || acc.length < 50) return null;
   const n = Math.floor((t1 - t0) * fs);
   if (n < fs * 20) return null;
@@ -326,12 +355,17 @@ export function breathing(acc, t0, t1, fs = FS) {
   let best = null;
   for (const ax of ['x', 'y', 'z']) {
     const s = binAxis(acc, ax, t0, n, fs);
-    const { f, p } = spectrum(s, fs);
+    const { f, p } = spectrum(calm(s, cycle, fs), fs);
     let k = -1, band = 0;
     for (let q = 0; q < f.length; q++) if (f[q] >= 0.05 && f[q] <= 0.7) { band += p[q]; if (k < 0 || p[q] > p[k]) k = q; }
     if (!best || band > best.band) best = { band, rate: f[k] * 60, series: s };
   }
-  return { rate: best.rate, series: best.series, t0, ...breathSize(acc, t0, n, fs) };
+  return { rate: best.rate, series: best.series, t0, ...breathSize(acc, t0, n, fs, cycle) };
+}
+// Average over a third of a paced breath: keeps the breath, flattens anything twice as fast.
+function calm(s, cycle, fs) {
+  const h = Math.round(cycle * fs / 6); if (!h) return s;
+  return s.map((_, i) => { let a = 0, c = 0; for (let k = Math.max(0, i - h); k <= Math.min(s.length - 1, i + h); k++) { a += s[k]; c++; } return a / c; });
 }
 
 // Air per minute from chest movement, breath by breath: {size, perMin, vent, steady}; size and vent in arbitrary units.
@@ -341,11 +375,12 @@ export function breathing(acc, t0, t1, fs = FS) {
 //   * a breath's size is how far the chest moved in all three axes together, so turning the body doesn't change it.
 // steady: enough breaths, most of them alike. A restless minute isn't, and must not become the baseline.
 // Comparable only within one session: the strap never sits quite the same way twice.
-function breathSize(acc, t0, n, fs) {
+function breathSize(acc, t0, n, fs, cycle) {
   const none = { size: null, perMin: null, vent: null, steady: false }, mid = a => [...a].sort((x, y) => x - y)[a.length >> 1];
   const axes = ['x', 'y', 'z'].map(ax => { const s = binAxis(acc, ax, t0, n, fs); return s.map((v, i) => (s[Math.max(0, i - 1)] + v + s[Math.min(n - 1, i + 1)]) / 3); });
   let best = null;
-  for (const s of axes) {
+  for (const raw of axes) {
+    const s = calm(raw, cycle, fs), h = Math.round(cycle * fs / 6);
     // Typical movement within 8 s; a turn has to be a good part of that to count as a breath.
     const spans = []; for (let i = 0; i + 8 * fs <= n; i += fs) { const w = s.subarray(i, i + 8 * fs); spans.push(Math.max(...w) - Math.min(...w)); }
     const need = 0.4 * mid(spans); if (!(need > 0)) continue;
@@ -357,6 +392,11 @@ function breathSize(acc, t0, n, fs) {
     }
     turns.shift();                                       // the first may be the edge of the window, not a turn
     if (turns.length < 5) continue;
+    if (h) for (let k = 0; k < turns.length; k++) {      // smoothing shrinks and shifts the turns: measure at the real ones
+      const up = k ? s[turns[k]] > s[turns[k - 1]] : s[turns[0]] > s[turns[1]]; let m = turns[k];
+      for (let i = Math.max(0, turns[k] - h); i <= Math.min(n - 1, turns[k] + h); i++) if (up ? raw[i] > raw[m] : raw[i] < raw[m]) m = i;
+      turns[k] = m;
+    }
     const size = turns.slice(1).map((b, k) => Math.hypot(...axes.map(a => a[b] - a[turns[k]]))), len = turns.slice(2).map((b, k) => (b - turns[k]) / fs);
     const m = mid(size); if (!best || m > best.size) best = { size: m, len: mid(len), sizes: size };
   }
@@ -383,7 +423,9 @@ export function alignSign(series, ref) {
 
 // ---------- resonance assessment ----------
 // One paced block: beats + pacer timing (pacer t=0 at block start). Skips the first 30 s (settling).
-export function scoreBlock(beats, blockStart, blockEnd, tin, tout, acc) {
+// late: how late the beats are (beatDelay). Uncorrected it turns the heart-vs-breath phase by about 55 degrees at 5 a minute.
+export function scoreBlock(beats, blockStart, blockEnd, tin, tout, acc, late = 0) {
+  if (late) beats = beats.map(b => ({ ...b, t: b.t - late }));
   const t0 = blockStart + 30, t1 = blockEnd;
   const inWin = beats.filter(b => b.t >= t0 && b.t <= t1);
   const hr = hrSeries(beats, t0, t1);
@@ -392,7 +434,7 @@ export function scoreBlock(beats, blockStart, blockEnd, tin, tout, acc) {
   const f = 1 / (tin + tout);
   const vol = Float64Array.from({ length: hr.length }, (_, i) => pacerVolume(t0 - blockStart + i / FS, tin, tout));
   let ref = vol, breathRate = null;
-  const br = acc ? breathing(acc, t0, t1) : null;
+  const br = acc ? breathing(acc, t0, t1, FS, tin + tout) : null;
   if (br) breathRate = br.rate;
   // Compare the heart with the chest only when the chest signal is clearly the paced breath; otherwise with the pacer.
   const chestOk = br && breathShare(detrend(br.series), FS).share >= 0.5 && Math.abs(br.rate - 60 * f) <= 0.75;

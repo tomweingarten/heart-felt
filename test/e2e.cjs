@@ -48,6 +48,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   console.log('result:', result);
   await page.click('#save'); await sleep(800);
 
+  const lateBy = await page.evaluate(async () => (await (await fetch('api/sessions')).json()).pop().beatsLate);
+  console.log('beats measured late by', lateBy, 's');
+  if (!(Math.abs(lateBy - 1.8) < 0.3)) errors.push('beat delay not measured in practice');
+
   // ---- session view: no scrolling, one Stop that works, bar hides when the mouse is still ----
   page = await open(1);
   await page.screenshot({ path: `${out}/0-unconnected.png` });
