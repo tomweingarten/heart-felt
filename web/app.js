@@ -207,7 +207,7 @@ function drawLive(canvas, pacer) {
     curve(g, p); g.strokeStyle = col('--air'); g.lineWidth = 1.6 * u; g.stroke();
   }
   view.late += (beatsLate() - view.late) * .01;     // a new measurement slides in unnoticed
-  const pts = beats.filter(b => b.t - view.late >= t0 - 3).map(b => [b.t - view.late, 60000 / b.rr]);
+  const pts = beats.filter(b => b.t - view.late >= t0 - 3).map(b => [b.t - view.late - b.rr / 2000, 60000 / b.rr]);   // a rate belongs to the middle of its beat
   let Y = null;
   if (pts.length > 1) {
     let lo = Math.min(...pts.map(p => p[1])), hi = Math.max(...pts.map(p => p[1]));
@@ -316,7 +316,11 @@ $('glowtog').onclick = () => { settings.glow = !settings.glow; saveSettings(); s
 // Sessions start only on heartbeats that are actually arriving, not on what Bluetooth says (see h10.js), and say so
 // out loud mid-session if they stop: the heart line may be hidden, so silence would go unnoticed.
 const beatsFlowing = () => beats.length > 0 && now() - beats[beats.length - 1].t < 5;
-function noBeatCheck(t) { $('noBeat').hidden = !run || t - Math.max(beats.length ? beats[beats.length - 1].t : 0, run.tStart) < 10; }
+function noBeatCheck(t) {
+  const ok = !run || t - Math.max(beats.length ? beats[beats.length - 1].t : 0, run.tStart) < 10;
+  if (!ok && $('noBeat').hidden) { note('lost-signal sound'); tone(294, .9); setTimeout(() => tone(220, 1.4), 450); }   // eyes may be closed
+  $('noBeat').hidden = ok;
+}
 setInterval(() => { if (!run) updateButtons(); }, 1000);
 function updateButtons() {
   const noBt = !SIM && !bluetoothAvailable(), live = connected && beatsFlowing();

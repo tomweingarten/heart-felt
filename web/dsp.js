@@ -119,12 +119,12 @@ export function beatDelay(beats, acc, t0, t1) {
   if (bt.length < 30 || got.length < m * 0.7) return null;
   const top = 3 * got[Math.floor(got.length * 0.9)], fit = [];        // one knock on the strap mustn't outvote the heart
   for (let L = LO; L <= HI + 1e-9; L += STEP) {
-    let s = 0, c = 0; for (const t of bt) { const v = jolt[Math.floor((t - L - t0) / STEP + 1e-6)]; if (v === v) { s += Math.min(v, top); c++; } }
+    let s = 0, c = 0; for (const t of bt) { const v = jolt[Math.floor((t - L - t0) / STEP + 1e-6)]; if (Number.isFinite(v)) { s += Math.min(v, top); c++; } }
     fit.push(c ? s / c : 0);
   }
   const sm = fit.map((v, i) => ((fit[i - 1] ?? v) + v + (fit[i + 1] ?? v)) / 3), mean = sm.reduce((a, b) => a + b, 0) / sm.length;
   const k = sm.indexOf(Math.max(...sm)), rival = Math.max(...sm.filter((_, i) => Math.abs(i - k) * STEP > 0.4));
-  if (k === 0 || k === sm.length - 1 || sm[k] < 1.15 * mean || sm[k] - mean < 1.25 * (rival - mean)) return null;
+  if (k <= 0 || k === sm.length - 1 || sm[k] < 1.15 * mean || sm[k] - mean < 1.25 * (rival - mean)) return null;
   return LO + k * STEP;
 }
 
@@ -352,14 +352,16 @@ export function breathing(acc, t0, t1, fs = FS, cycle = 0) {
   let prev = t0;                              // chest signal lost for part of the window: no number rather than a wrong one
   for (const s of acc) if (s.t >= t0 && s.t <= t1) { if (s.t - prev > 4) return null; prev = s.t; }
   if (t1 - prev > 4) return null;
-  let best = null;
-  for (const ax of ['x', 'y', 'z']) {
+  const pick = cycle => { let best = null; for (const ax of ['x', 'y', 'z']) {
     const s = binAxis(acc, ax, t0, n, fs);
     const { f, p } = spectrum(calm(s, cycle, fs), fs);
     let k = -1, band = 0;
     for (let q = 0; q < f.length; q++) if (f[q] >= 0.05 && f[q] <= 0.7) { band += p[q]; if (k < 0 || p[q] > p[k]) k = q; }
     if (!best || band > best.band) best = { band, rate: f[k] * 60, series: s };
-  }
+  } return best; };
+  let best = pick(0);
+  if (cycle && best.rate > 2.5 * 60 / cycle) cycle = 0;  // far too fast for a bump: not following the pacer, and smoothing would hide it
+  if (cycle) best = pick(cycle);
   return { rate: best.rate, series: best.series, t0, ...breathSize(acc, t0, n, fs, cycle) };
 }
 // Average over a third of a paced breath: keeps the breath, flattens anything twice as fast.
@@ -426,10 +428,12 @@ export function alignSign(series, ref) {
 // late: how late the beats are (beatDelay). Uncorrected it turns the heart-vs-breath phase by about 55 degrees at 5 a minute.
 export function scoreBlock(beats, blockStart, blockEnd, tin, tout, acc, late = 0) {
   if (late) beats = beats.map(b => ({ ...b, t: b.t - late }));
-  const t0 = blockStart + 30, t1 = blockEnd;
+  // Signal lost for part of the block: score the longest unbroken stretch, if there is a minute of it.
+  let t0 = blockStart + 30, t1 = t0, from = t0;
+  for (const [p, q] of [...beatGaps(beats, t0, blockEnd), [blockEnd, blockEnd]]) { if (p - from > t1 - t0) { t0 = from; t1 = p; } from = Math.max(from, q); }
+  if (t1 - t0 < 60) return null;
   const inWin = beats.filter(b => b.t >= t0 && b.t <= t1);
   const hr = hrSeries(beats, t0, t1);
-  // Signal lost for part of the block: the series would be a straight line across the gap, so don't score it.
   if (!hr || inWin.reduce((a, b) => a + b.rr / 1000, 0) < 0.9 * (t1 - t0)) return null;
   const f = 1 / (tin + tout);
   const vol = Float64Array.from({ length: hr.length }, (_, i) => pacerVolume(t0 - blockStart + i / FS, tin, tout));

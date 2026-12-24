@@ -118,6 +118,16 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   page = await open(1);
   if (!await page.evaluate(async id => (await (await fetch('api/sessions')).json()).some(s => s.id === id) && !JSON.parse(localStorage.getItem('bf-pending')).length, lostId)) errors.push('session from a closed tab not recovered');
 
+  // ---- the strap goes quiet: one sound and the warning, both once ----
+  page = await open(10); await page.click('#connect');
+  await page.waitForFunction(() => document.getElementById('go').textContent === 'Begin', { timeout: 15000 });
+  await page.click('#go'); await sleep(1500);
+  await page.evaluate(() => { const b = window.__bf.beats; b.push = () => b.length; }); await sleep(4000);
+  const quiet = await page.evaluate(() => ({ shown: !document.getElementById('noBeat').hidden, sounds: window.__bf.run.events.filter(e => e[1] === 'lost-signal sound').length }));
+  console.log('strap goes quiet:', JSON.stringify(quiet));
+  if (!quiet.shown || quiet.sounds !== 1) errors.push('lost signal not announced exactly once');
+  await page.close();                          // else its session ends during the next test and leaves its own recording waiting
+
   // ---- the recording's upload fails: the session is saved anyway, and the recording goes up on the next visit ----
   page = await open(10); let blocked = 0;
   await page.setRequestInterception(true);

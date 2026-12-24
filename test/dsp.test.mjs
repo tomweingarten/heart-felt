@@ -266,6 +266,7 @@ for (const [name, first] of [['extra', [900, 900, 450, 450]], ['missed', [900, 9
   ok(D.beatDelay(late, acc.map(s => ({ ...s, z: 30 })), 0, 120) === null, 'late beats: no jolts, no answer');
   const even = Array.from({ length: 140 }, (_, i) => ({ t: i, rr: 1000 })), tick = acc.map(s => ({ ...s, z: 30 + (s.t % 1 < 0.04 ? 14 : 0) }));
   ok(D.beatDelay(even, tick, 0, 120) === null, 'late beats: a perfectly even pulse is ambiguous, no answer');
+  ok(Math.abs(D.beatDelay([...late, { t: 119.6, rr: 900 }].sort((a, b) => a.t - b.t), acc, 0, 120) - 1.8) < 0.08, 'late beats: one on the very edge of the window does no harm');
   const p = (b, l) => D.scoreBlock(b, 0, 120, 4.8, 7.2, acc, l).phase, want = p(beats, 0);
   ok(Math.abs(p(late, d) - want) < 5 && Math.abs(p(late, 0) - want) > 45, `late beats: phase ${p(late, d).toFixed(0)} ~ ${want.toFixed(0)}, uncorrected ${p(late, 0).toFixed(0)}`);
 }
@@ -278,6 +279,20 @@ for (const [name, first] of [['extra', [900, 900, 450, 450]], ['missed', [900, 9
   ok(Math.abs(plain.size - 40) < 2, `paced breath size ${plain.size.toFixed(1)} ~ 40, not shrunk by smoothing`);
   const twice = D.breathing(chest(t => -20 * Math.cos(2 * w * t)), 5, 60, 4, 12);
   ok(Math.abs(twice.perMin - 10) < 0.6, `breathing twice per guide: ${twice.perMin.toFixed(1)} / min ~ 10`);
+}
+
+// Not following the pacer: fast breathing is read as fast, not smoothed away.
+for (const r of [12, 16, 18, 22]) {
+  const q = D.breathing(Array.from({ length: 1500 }, (_, i) => ({ t: i / 25, x: 20 * Math.sin(2 * Math.PI * r / 60 * i / 25), y: 0, z: 0 })), 5, 60, 4, 12);
+  ok(Math.abs(q.perMin - r) < 1.2 && Math.abs(q.rate - r) < 0.6, `breathing ${r} / min on a 5 / min guide reads ${q.perMin.toFixed(1)}`);
+}
+
+// A short dropout in a rate test: scored on the unbroken part, and the numbers hold.
+{
+  const body = new SimBody({ seed: 4, artifacts: 0 }); body.setPaced(4.8, 7.2, 0);
+  const beats = body.beatsUntil(121), whole = D.scoreBlock(beats, 0, 120, 4.8, 7.2, null), cut = (a, b) => D.scoreBlock(beats.filter(x => x.t < a || x.t > b), 0, 120, 4.8, 7.2, null), c = cut(45, 53);
+  ok(Math.abs(c.rsa - whole.rsa) < 1.5 && Math.abs(c.phase - whole.phase) < 6, `rate test: 8 s dropout, swing ${c.rsa.toFixed(1)} ~ ${whole.rsa.toFixed(1)}, phase ${c.phase.toFixed(0)} ~ ${whole.phase.toFixed(0)}`);
+  ok(cut(70, 78) === null, 'rate test: no unbroken minute, no score');
 }
 
 // 7. rateToTimes
