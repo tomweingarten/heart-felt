@@ -217,6 +217,16 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     page = await open(1, dark);
     await page.click('.tabs button[data-view="progress"]'); await sleep(1500);
     if (await page.evaluate(() => [...document.querySelectorAll('#figs figure')].some(f => !f.querySelector('svg')) || /not enough data/i.test(document.getElementById('figs').textContent))) errors.push('empty chart in Progress');
+    if (!dark) {
+      const see = () => page.evaluate(() => ({ when: document.getElementById('pastWhen').textContent, dots: document.querySelectorAll('#pastSwings circle').length, bad: /NaN|undefined/.test(document.getElementById('past').innerHTML), older: !document.getElementById('older').disabled, newer: !document.getElementById('fresher').disabled }));
+      const n = await page.evaluate(async () => (await (await fetch('api/sessions')).json()).filter(s => s.type === 'practice').length), first = await see();
+      let at = first, seen = 1; while (at.older && seen < 20) { await page.click('#older'); await sleep(300); at = await see(); seen++; if (at.dots < 5 || at.bad) errors.push('past session chart is wrong'); }
+      console.log(`past sessions: ${seen} of ${n}`, JSON.stringify(first));
+      if (n < 2) errors.push('progress needs at least two saved practices to step through');
+      if (seen !== n || first.newer || first.dots < 5 || first.bad) errors.push('cannot step through every past session');
+      for (let i = 1; i < n; i++) await page.keyboard.press('ArrowRight');
+      await sleep(400); if ((await see()).newer) errors.push('arrow keys do not step back to the newest session');
+    }
     await page.screenshot({ path: `${out}/6-progress-${dark ? 'dark' : 'light'}.png`, fullPage: true });
   }
   }

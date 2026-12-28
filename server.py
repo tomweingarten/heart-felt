@@ -102,6 +102,23 @@ class Handler(SimpleHTTPRequestHandler):
         path, q = self._strip()
         if path == '/api/sessions':
             return self._json(read_sessions())
+        if path == '/api/session':   # one past session: its beats, and when the heart line was hidden if it was recorded
+            sid = (q.get('id') or [''])[0]
+            if not re.fullmatch(r'[\w-]{6,64}', sid):
+                return self._json({'error': 'bad id'}, 400)
+            raw = os.path.join(DATA, 'raw', sid)
+            try:
+                with open(raw + '.json') as f:
+                    out = {'beats': json.load(f).get('beats') or []}
+            except (OSError, ValueError):
+                return self._json({'error': 'not found'}, 404)
+            try:
+                with gzip.open(raw + '.strap.json.gz', 'rt') as f:
+                    rec = json.load(f)
+                out.update({k: rec.get(k) for k in ('tPaced', 'end', 'events')})
+            except (OSError, ValueError, EOFError):
+                pass
+            return self._json(out)
         if path == '/api/version':
             return self._json({'version': version()})
         if path == '/version.js':   # the version of the code the page is running, loaded along with it

@@ -191,6 +191,11 @@
   <!-- ============ PROGRESS ============ -->
   <section id="view-progress" class="view" hidden>
     <div class="cards" id="cards"></div>
+    <section class="past" id="past" aria-label="Past sessions" hidden>
+      <div class="pastbar"><button class="small" id="older" type="button">← Older</button><span id="pastWhen" aria-live="polite"></span><button class="small" id="fresher" type="button">Newer →</button></div>
+      <div id="pastSwings"></div>
+      <dl class="result" id="pastRows"></dl>
+    </section>
     <div id="figs"></div>
     <p class="note">Night numbers come from the sleep dashboard. Practice numbers come from saved sessions.</p>
   </section>

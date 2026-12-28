@@ -385,6 +385,23 @@ function practiceTick() {
   const m = metrics(run.pacer, run.tPaced);
   showNums(m); if (m) run.samples.push(m);
 }
+// Resting breathing and air per minute were measured differently in the first sessions, and wrongly: left out for those.
+const resultRows = s => {
+  const row = (k, v) => v == null ? '' : `<div><dt>${k}</dt><dd>${v}</dd></div>`;
+  return row('Paced', `${s.pacedMin} min`) + row('Swing per breath', s.rsa != null ? `${s.rsa} bpm` : null)
+    + row('Steady rhythm', s.coherence != null ? `${s.coherence}%` : null) + row('Your breathing', s.breathRate != null ? `${s.breathRate} <small>pace ${s.bpm}</small>` : null)
+    + row('Resting HRV', s.restRMSSD != null ? `${s.restRMSSD} ms` : null) + row('Resting heart rate', s.restHR != null ? `${Math.round(s.restHR)} bpm` : null)
+    + row('Resting breathing', s.restBreath != null && s.restMethod === 'breaths' ? `${s.restBreath} / min` : null)
+    + row('Air per minute vs rest', s.ventRatio != null && 'beatsLate' in s ? `${s.ventRatio}×${s.ventRatio > D.OVERBREATHE ? ' — breathe smaller next time' : ''}` : null)
+    + (s.lostSec ? row('Signal lost', `${s.lostSec} s, left out of these numbers`) : '')
+    + (s.artifactPct > 5 ? row('Signal', `${s.artifactPct}% of beats corrected — wet the pads, snug the strap`) : '');
+};
+// The swing chart of one session, live or saved. b: beats timed from the start of the session.
+function sessionSwings(b, s, { tPaced = s.restHR != null ? 60 : 0, end = tPaced + s.pacedMin * 60, events = [], late = s.beatsLate ?? D.BEATS_LATE } = {}) {
+  const total = end - late - tPaced, own = b.map(x => ({ ...x, t: x.t - late - tPaced })), hidden = [];
+  for (const [t, name, on] of events) if (name === 'feel it first') { if (on === 'on') hidden.push([t - tPaced, total]); else if (hidden.length) hidden[hidden.length - 1][1] = t - tPaced; }
+  return swingChart(D.breathSwings(D.hrSeries(own, 0, total), 0, s.tin, s.tout, D.FS, D.beatGaps(own, 0, total)), total, hidden);
+}
 function finishPractice(early) {
   const late = beatsLate(), measured = run.late.length > 0; clearInterval(run.tick); clearInterval(run.loop); note(early ? 'stopped' : 'finished'); const r = run; run = null; r.tEnd = r.tStop = now(); simFree(); document.body.dataset.feel = '';
   setRing('p', 0, 0); sleepScreen(); updateButtons(); bigSince = null; $('cue').hidden = true;
@@ -419,17 +436,8 @@ function finishPractice(early) {
   pendingSession = { summary: s, beats: beats.filter(b => b.t >= r.tStart).map(b => [r1(b.t - r.tStart), b.rr, b.art ? 1 : 0]), chest: r.chestLog };
   stashRaw(s.id, () => recording(r, s.id));
   stash(pendingSession);                       // closing the tab now still keeps the session, just without ratings
-  const row = (k, v) => v == null ? '' : `<div><dt>${k}</dt><dd>${v}</dd></div>`;
-  $('result').innerHTML = row('Paced', `${s.pacedMin} min`) + row('Swing per breath', s.rsa != null ? `${s.rsa} bpm` : null)
-    + row('Steady rhythm', s.coherence != null ? `${s.coherence}%` : null) + row('Your breathing', s.breathRate != null ? `${s.breathRate} <small>pace ${s.bpm}</small>` : null)
-    + row('Resting HRV', s.restRMSSD != null ? `${s.restRMSSD} ms` : null) + row('Resting heart rate', s.restHR != null ? `${Math.round(s.restHR)} bpm` : null)
-    + row('Resting breathing', s.restBreath != null ? `${s.restBreath} / min` : null)
-    + row('Air per minute vs rest', s.ventRatio != null ? `${s.ventRatio}×${s.ventRatio > D.OVERBREATHE ? ' — breathe smaller next time' : ''}` : null)
-    + (s.lostSec ? row('Signal lost', `${s.lostSec} s, left out of these numbers`) : '')
-    + (s.artifactPct > 5 ? row('Signal', `${s.artifactPct}% of beats corrected — wet the pads, snug the strap`) : '');
-  const end = r.tEnd - late - r.tPaced, own = beats.map(b => ({ ...b, t: b.t - late - r.tPaced })), hid = [];
-  for (const [t, name, on] of r.events) if (name === 'feel it first') { if (on === 'on') hid.push([t - (r.tPaced - r.tStart), end]); else if (hid.length) hid[hid.length - 1][1] = t - (r.tPaced - r.tStart); }
-  $('swings').replaceChildren(swingChart(D.breathSwings(D.hrSeries(own, 0, end), 0, r.tin, r.tout, D.FS, D.beatGaps(own, 0, end)), end, hid));
+  $('result').innerHTML = resultRows(s);
+  $('swings').replaceChildren(sessionSwings(beats.map(b => ({ ...b, t: b.t - r.tStart })), s, { tPaced: r.tPaced - r.tStart, end: r.tEnd - r.tStart, events: r.events, late }));
   scale('anxAfter'); scale('focusAfter');
   $('after').hidden = false;
 }
@@ -646,11 +654,11 @@ function tip(e, html) { const t = $('tip'); if (!html) { t.hidden = true; return
 
 // One-axis time chart ('' until a series has two points): dots (+ optional 7-day line) per series, hover crosshair with every series' value.
 // The practice just done: a dot per breath, and a line through the average of five, because single breaths vary a lot.
-// hidden: stretches [from, to] in seconds when the heart line was away.
+// The scale is the same for every session unless one goes off it. hidden: stretches [from, to] in seconds when the heart line was away.
 function swingChart(s, end, hidden) {
   if (s.length < 5) return '';
   const fig = document.createElement('figure'); fig.className = 'pfig';
-  const W = 440, H = 150, L = 36, B = 20, T = 8, w = W - L - 8, h = H - B - T, hi = Math.max(20, Math.ceil(Math.max(...s.map(p => p.v)) / 10) * 10);
+  const W = 440, H = 150, L = 36, B = 20, T = 8, w = W - L - 8, h = H - B - T, hi = Math.max(40, Math.ceil(Math.max(...s.map(p => p.v)) / 10) * 10);
   const X = t => (L + t / end * w).toFixed(1), Y = v => (T + h - v / hi * h).toFixed(1);
   let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Swing per breath through the session, bpm">`;
   for (const [a, b] of hidden) svg += `<rect class="hid" x="${X(a)}" y="${T}" width="${((Math.min(b, end) - a) / end * w).toFixed(1)}" height="${h}" fill="var(--line)" opacity=".5"/>`;
@@ -737,7 +745,29 @@ function weekChart(pr, pacer = []) {
   return fig;
 }
 
+// Past practices, one at a time, newest first.
+let past = [], pastAt = 0;
+async function showPast(i) {
+  pastAt = Math.max(0, Math.min(past.length - 1, i)); const s = past[pastAt];
+  $('past').hidden = !s; if (!s) return;
+  $('older').disabled = pastAt === past.length - 1; $('fresher').disabled = pastAt === 0;
+  $('pastWhen').textContent = new Date(s.start).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const pair = (k, v) => v == null ? '' : `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`;
+  $('pastRows').innerHTML = pair('Anxiety', s.anxietyBefore != null && s.anxietyAfter != null ? `${s.anxietyBefore} → ${s.anxietyAfter}` : null) + pair('Focus after', s.focusAfter) + resultRows(s);
+  let got = null;
+  try { got = await api('session?id=' + encodeURIComponent(s.id)); } catch { got = pending().find(p => p.summary.id === s.id); }
+  if (past[pastAt] !== s) return;               // moved on while it loaded
+  const { tPaced, end, events } = got || {}, opt = Object.fromEntries(Object.entries({ tPaced, end, events }).filter(e => e[1] != null));
+  $('pastSwings').replaceChildren(got && s.tin ? sessionSwings(got.beats.map(([t, rr, art]) => ({ t, rr, art: !!art })), s, opt) : '');
+}
+$('older').onclick = () => showPast(pastAt + 1);
+$('fresher').onclick = () => showPast(pastAt - 1);
+document.addEventListener('keydown', e => {
+  if ($('view-progress').hidden || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === 'ArrowLeft') showPast(pastAt + 1); else if (e.key === 'ArrowRight') showPast(pastAt - 1);
+});
 async function renderProgress() {
+  past = sessions.filter(s => s.type === 'practice' && (SIM || s.device !== 'sim')).sort((a, b) => Date.parse(b.start) - Date.parse(a.start)); showPast(0);
   let sleep = [];
   try { sleep = (await api('sleep?days=120')).rows || []; } catch { }
   const pr = sessions.filter(s => s.type === 'practice' && (SIM || s.device !== 'sim'));
