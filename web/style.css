@@ -79,6 +79,8 @@ button:disabled{opacity:.4;cursor:default}
 .card .l{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-soft)}
 .card .v{font-size:24px;font-variant-numeric:tabular-nums}
 .card .d{font-size:12px;color:var(--ink-soft)}
+#swings{max-width:640px}
+.k.hid{background:var(--line);height:9px}
 #figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:22px}
 .pfig{margin:0;display:flex;flex-direction:column;gap:6px}
 .pfig figcaption{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-soft)}

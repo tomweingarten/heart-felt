@@ -427,6 +427,9 @@ function finishPractice(early) {
     + row('Air per minute vs rest', s.ventRatio != null ? `${s.ventRatio}×${s.ventRatio > D.OVERBREATHE ? ' — breathe smaller next time' : ''}` : null)
     + (s.lostSec ? row('Signal lost', `${s.lostSec} s, left out of these numbers`) : '')
     + (s.artifactPct > 5 ? row('Signal', `${s.artifactPct}% of beats corrected — wet the pads, snug the strap`) : '');
+  const end = r.tEnd - late - r.tPaced, own = beats.map(b => ({ ...b, t: b.t - late - r.tPaced })), hid = [];
+  for (const [t, name, on] of r.events) if (name === 'feel it first') { if (on === 'on') hid.push([t - (r.tPaced - r.tStart), end]); else if (hid.length) hid[hid.length - 1][1] = t - (r.tPaced - r.tStart); }
+  $('swings').replaceChildren(swingChart(D.breathSwings(D.hrSeries(own, 0, end), 0, r.tin, r.tout, D.FS, D.beatGaps(own, 0, end)), end, hid));
   scale('anxAfter'); scale('focusAfter');
   $('after').hidden = false;
 }
@@ -642,6 +645,29 @@ const DAY = 864e5;
 function tip(e, html) { const t = $('tip'); if (!html) { t.hidden = true; return; } t.innerHTML = html; t.hidden = false; t.style.left = Math.min(e.clientX + 12, innerWidth - t.offsetWidth - 8) + 'px'; t.style.top = (e.clientY - t.offsetHeight - 10) + 'px'; }
 
 // One-axis time chart ('' until a series has two points): dots (+ optional 7-day line) per series, hover crosshair with every series' value.
+// The practice just done: a dot per breath, and a line through the average of five, because single breaths vary a lot.
+// hidden: stretches [from, to] in seconds when the heart line was away.
+function swingChart(s, end, hidden) {
+  if (s.length < 5) return '';
+  const fig = document.createElement('figure'); fig.className = 'pfig';
+  const W = 440, H = 150, L = 36, B = 20, T = 8, w = W - L - 8, h = H - B - T, hi = Math.max(20, Math.ceil(Math.max(...s.map(p => p.v)) / 10) * 10);
+  const X = t => (L + t / end * w).toFixed(1), Y = v => (T + h - v / hi * h).toFixed(1);
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Swing per breath through the session, bpm">`;
+  for (const [a, b] of hidden) svg += `<rect class="hid" x="${X(a)}" y="${T}" width="${((Math.min(b, end) - a) / end * w).toFixed(1)}" height="${h}" fill="var(--line)" opacity=".5"/>`;
+  for (let v = 0; v <= hi; v += 10) svg += `<line class="grid" x1="${L}" x2="${W - 8}" y1="${Y(v)}" y2="${Y(v)}"/><text class="axis" x="${L - 6}" y="${+Y(v) + 3}" text-anchor="end">${v}</text>`;
+  const every = end > 420 ? 120 : 60;
+  for (let t = 0; t <= end + 5; t += every) svg += `<text class="axis" x="${X(Math.min(t, end))}" y="${H - 4}" text-anchor="middle">${t / 60}${t ? '' : ' min'}</text>`;
+  for (const p of s) svg += `<circle cx="${X(p.t)}" cy="${Y(p.v)}" r="2.2" fill="var(--heart)" opacity=".35"/>`;
+  let d = '', last = null;
+  s.forEach((p, i) => {
+    if (last != null && p.t - last > 30) last = null;               // signal lost: no line across it
+    const near = s.slice(Math.max(0, i - 2), i + 3).filter(q => Math.abs(q.t - p.t) < 30);
+    d += `${last == null ? 'M' : 'L'}${X(p.t)},${Y(near.reduce((a, q) => a + q.v, 0) / near.length)}`; last = p.t;
+  });
+  svg += `<path d="${d}" fill="none" stroke="var(--heart)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+  fig.innerHTML = `<figcaption>Swing per breath, bpm</figcaption>${svg}${hidden.length ? '<div class="key"><span class="k hid"></span>heart line hidden</div>' : ''}`;
+  return fig;
+}
 function timeChart({ title, series, unit, days = 90, lowerIsBetter = false, fmtY = v => v }) {
   const t1 = Date.now(), t0 = t1 - days * DAY;
   series = series.map(s => ({ ...s, pts: s.pts.filter(p => p.x >= t0) }));
@@ -771,5 +797,5 @@ $('newer').querySelector('button').onclick = () => location.reload();
   try { sessions = await api('sessions'); } catch { sessions = []; }
   sessions.push(...pending().map(p => p.summary).filter(p => !sessions.some(s => s.id === p.id)));
   renderHistory(); syncHint();
-  if (SIM) { $('strapText').textContent = 'Simulator — connect to start'; window.__bf = { get beats() { return beats; }, get run() { return run; }, get chest() { return chest; } }; }
+  if (SIM) { $('strapText').textContent = 'Simulator — connect to start'; window.__bf = { get beats() { return beats; }, get run() { return run; }, get chest() { return chest; }, swingChart }; }
 })();

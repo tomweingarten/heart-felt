@@ -71,6 +71,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.screenshot({ path: `${out}/3-after.png` });
   const result = await page.evaluate(() => document.getElementById('result').innerText.replace(/\n/g, ' '));
   console.log('result:', result);
+  const sw = await page.evaluate(() => ({ dots: document.querySelectorAll('#swings circle').length, shaded: document.querySelectorAll('#swings rect.hid').length, bad: /NaN|undefined/.test(document.getElementById('swings').innerHTML) }));
+  console.log('swing chart:', JSON.stringify(sw));
+  if (sw.dots < 24 || sw.dots > 28 || sw.shaded !== 1 || sw.bad) errors.push('swing chart is wrong');       // 5 min at 5.5, one hidden minute
   await page.click('#save'); await sleep(800);
 
   const lateBy = await page.evaluate(async () => (await (await fetch('api/sessions')).json()).pop().beatsLate);
@@ -129,6 +132,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const lostText = await page.evaluate(() => document.getElementById('result').innerText.replace(/\n/g, ' '));
   console.log('with a dropout:', lostText);
   if (!/steady rhythm/i.test(lostText) || !/signal lost (59|6[0-6]) s/i.test(lostText)) errors.push('dropout not reported');   // 60 s, plus up to a few at the end where sped-up beats arrive in a clump
+  if (await page.evaluate(() => (document.querySelector('#swings path').getAttribute('d').match(/M/g) || []).length) !== 2) errors.push('swing chart draws across a dropout');
   await page.click('#discard');
   if (await page.evaluate(() => document.getElementById('anxBefore').dataset.v !== '' || JSON.parse(localStorage.getItem('bf-pending') || '[]').length)) errors.push('Discard left the anxiety answer or the session behind');
   await practice(false);

@@ -258,7 +258,12 @@ export function pacerVolume(t, tin, tout) {
 // hr: series sampled at fs starting at t0 (pacer time). Returns the mean over complete cycles; cycles touching a gap
 // (beatGaps, in pacer time) are left out.
 export function rsaAmplitude(hr, t0, tin, tout, fs = FS, gaps = []) {
-  if (!hr) return null;
+  const s = breathSwings(hr, t0, tin, tout, fs, gaps);
+  return s.length ? s.reduce((a, b) => a + b.v, 0) / s.length : null;
+}
+// The same, one breath at a time: [{t: middle of the breath in pacer time, v: bpm}].
+export function breathSwings(hr, t0, tin, tout, fs = FS, gaps = []) {
+  if (!hr) return [];
   hr = detrend(hr);                                       // a slow drift across the window would inflate max - min
   const cyc = tin + tout, t1 = t0 + hr.length / fs;
   const swings = [];
@@ -267,9 +272,9 @@ export function rsaAmplitude(hr, t0, tin, tout, fs = FS, gaps = []) {
     const a = Math.round((c - t0) * fs), b = Math.round((c + cyc - t0) * fs);
     let lo = Infinity, hi = -Infinity;
     for (let i = a; i < b && i < hr.length; i++) { lo = Math.min(lo, hr[i]); hi = Math.max(hi, hr[i]); }
-    if (hi > lo) swings.push(hi - lo);
+    if (hi > lo) swings.push({ t: c + cyc / 2, v: hi - lo });
   }
-  return swings.length ? swings.reduce((a, b) => a + b, 0) / swings.length : null;
+  return swings;
 }
 
 // Phase of x relative to y at frequency fHz (degrees, -180..180, positive = x leads y),
