@@ -73,7 +73,8 @@ class Handler(SimpleHTTPRequestHandler):
             sys.stderr.write('%s %s\n' % (self.command, fmt % args))
 
     def end_headers(self):
-        self.send_header('Cache-Control', 'no-cache')
+        # A reopened tab may skip revalidating and run old code from the cache, so only the fonts may be kept.
+        self.send_header('Cache-Control', 'max-age=604800' if self.path.endswith('.woff2') else 'no-store')
         super().end_headers()
 
     def _strip(self):
@@ -103,6 +104,13 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(read_sessions())
         if path == '/api/version':
             return self._json({'version': version()})
+        if path == '/version.js':   # the version of the code the page is running, loaded along with it
+            body = f'export default {json.dumps(version())};\n'.encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/javascript')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            return self.wfile.write(body)
         if path == '/api/settings':
             try:
                 with open(SETTINGS) as f:

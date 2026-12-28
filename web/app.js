@@ -1,6 +1,7 @@
 import * as D from './dsp.js';
 import { H10, SimH10, bluetoothAvailable } from './h10.js';
 import { SimBody } from './sim.js';
+import version from './version.js';           // made by server.py
 
 const Q = new URLSearchParams(location.search);
 const SIM = Q.has('sim'), SIM_SAVE = Q.get('sim') === 'save';
@@ -35,7 +36,7 @@ function saveSettings() {
 // ---------------- recording ----------------
 // Everything needed to work a session out again later: the strap's packets as sent, what happened, what was on screen.
 // The last minute before a session is kept too, so a replay starts with the same clock and beat history.
-let packets = [], strapNow = '', version = 'unknown';
+let packets = [], strapNow = '';
 const r3 = x => Math.round(x * 1000) / 1000;
 function onPacket(kind, v) {
   packets.push([now(), kind, v ? btoa(String.fromCharCode(...new Uint8Array(v.buffer, v.byteOffset, v.byteLength))) : '']);
@@ -465,7 +466,8 @@ async function flushRaw() {
   const waiting = new Set(pending().map(p => p.summary.id));
   for (const [id, j] of [...raws]) {
     if (waiting.has(id) || pendingSession?.summary.id === id) continue;
-    try { const r = await fetch('api/raw', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: j }); if (r.ok) unstashRaw(id); } catch { }
+    // The reply is read even though it isn't used: unread, it keeps the request open.
+    try { const r = await fetch('api/raw', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: j }); await r.text(); if (r.ok) unstashRaw(id); } catch { }
   }
 }
 async function store(s) {
@@ -749,10 +751,16 @@ document.querySelector('.tabs').onclick = e => {
   if (b.dataset.view === 'progress') renderProgress();
 };
 
+// A tab can stay open for days: say so when the server has newer code than this page.
+const checkVersion = () => api('version').then(v => { $('newer').hidden = v.version === version; }, () => { });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
+setInterval(checkVersion, 600000);
+$('newer').querySelector('button').onclick = () => location.reload();
+
 (async () => {
   if (!SIM) { try { const s = await api('settings'); if (s && s.bpm) Object.assign(settings, s); } catch { } }
   syncPractice(); updateButtons(); setRing('p', 0, 0);
-  api('version').then(v => { version = v.version; }, () => { });
+  checkVersion();
   await flush();                               // first, so a session recovered from a closed tab is in the list
   try { sessions = await api('sessions'); } catch { sessions = []; }
   sessions.push(...pending().map(p => p.summary).filter(p => !sessions.some(s => s.id === p.id)));
