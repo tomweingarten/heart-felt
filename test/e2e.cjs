@@ -11,14 +11,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 (async () => {
   const browser = await puppeteer.launch({ executablePath: CHROME, args: ['--no-sandbox'], headless: 'new' });
   const errors = [];
-  const open = async (speed, dark) => {
+  const open = async (speed, dark, query = '') => {
     const page = await browser.newPage();
     await page.setViewport({ width: W, height: H });
     if (dark) await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]);
     page.on('pageerror', e => errors.push(String(e)));
     page.on('console', m => { if (m.type() === 'error' && !/ERR_FAILED/.test(m.text()) && !/favicon/.test(m.location().url || '')) errors.push(m.text()); });
     await page.evaluateOnNewDocument(k => { const o = performance.now.bind(performance), s = o(); performance.now = () => s + (o() - s) * k; }, speed);
-    await page.goto(base + '?sim=save', { waitUntil: 'networkidle0' });
+    await page.goto(base + '?sim=save' + query, { waitUntil: 'networkidle0' });
     return page;
   };
   let page;
@@ -147,6 +147,19 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   console.log('strap goes quiet:', JSON.stringify(quiet));
   if (!quiet.shown || quiet.sounds !== 1) errors.push('lost signal not announced exactly once');
   await page.close();                          // else its session ends during the next test and leaves its own recording waiting
+  }
+
+  // ---- the motion sensor starts late, or never: Begin waits for it, but not for ever ----
+  if (part('motion')) {
+  for (const [from, want] of [[30, 30], [9999, 60]]) {
+    page = await open(10, false, `&accfrom=${from}`); await page.click('#connect');
+    await page.waitForFunction(() => document.getElementById('go').textContent === 'Waiting for the motion sensor…' && document.getElementById('go').disabled, { timeout: 5000 });
+    const t = await page.evaluate(() => performance.now() / 1000);
+    await page.waitForFunction(() => document.getElementById('go').textContent === 'Begin' && !document.getElementById('go').disabled, { timeout: 15000 });
+    const took = await page.evaluate(() => performance.now() / 1000) - t;
+    console.log(`motion sensor from ${from} s: Begin after ${took.toFixed(0)} s`);
+    if (took < want - 15 || took > want + 20) errors.push('wrong wait for the motion sensor');
+  }
   }
 
   // ---- the recording's upload fails: the session is saved anyway, and the recording goes up on the next visit ----

@@ -8,6 +8,7 @@ export class SimBody {
     this.base = base; this.artifacts = artifacts; this.seed = seed;
     this.tBeat = 0; this.mode = null;            // mode: {kind:'paced', tin, tout, t0} or {kind:'free', bpm}
     this.beatTimes = [];                         // each beat jolts the strap a little
+    this.accFrom = 0;                            // s after connecting until the motion sensor starts
     this.overbreathe = 1;                        // >1: paced breaths move more air per minute than free breathing (tests the breath-size cue)
   }
   rand() { this.seed = (this.seed * 16807) % 2147483647; return this.seed / 2147483647; }

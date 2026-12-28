@@ -68,17 +68,18 @@ function onAcc(samples) {
 function onStatus(text, state) {
   note('strap', `${state}: ${text}`); strapNow = `${state}: ${text}`;
   $('strapText').textContent = text; $('dot').dataset.state = state;
+  if (state === 'on' && !connected) connectedAt = now();
   connected = state === 'on'; document.body.dataset.strap = state;
   $('connect').textContent = connected ? 'Disconnect' : 'Connect strap';
   updateButtons();
 }
-let connecting = false;
+let connecting = false, connectedAt = 0;
 $('connect').onclick = async () => {
   if (connected) { strap.disconnect(); return; }
   if (connecting) return;                      // a double click must not create two straps feeding one page
   connecting = true;
   try {
-    strap = SIM ? new SimH10({ onBeat, onAcc, onStatus, onPacket }, Object.assign(new SimBody({ seed: Date.now() % 1e6 }), { overbreathe: +new URLSearchParams(location.search).get('over') || 1 })) : new H10({ onBeat, onAcc, onStatus, onPacket });
+    strap = SIM ? new SimH10({ onBeat, onAcc, onStatus, onPacket }, Object.assign(new SimBody({ seed: Date.now() % 1e6 }), { overbreathe: +Q.get('over') || 1, accFrom: +Q.get('accfrom') || 0 })) : new H10({ onBeat, onAcc, onStatus, onPacket });
     await strap.connect();
   } catch (e) { if (e.name !== 'NotFoundError') onStatus(`Couldn't connect: ${e.message}`, 'off'); }
   finally { connecting = false; }
@@ -128,7 +129,7 @@ document.addEventListener('fullscreenchange', () => { $('full').textContent = is
 document.addEventListener('keydown', e => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
   if (e.key.toLowerCase() === 'f') toggleFull();
-  else if (e.key === ' ' && !run && connected && beatsFlowing() && document.activeElement === document.body && $('before').offsetParent) { e.preventDefault(); startPractice(); }
+  else if (e.key === ' ' && !run && ready() && document.activeElement === document.body && $('before').offsetParent) { e.preventDefault(); startPractice(); }
 });
 let idleTimer = null;
 function stir() { document.body.classList.remove('idle'); clearTimeout(idleTimer); idleTimer = setTimeout(() => document.body.classList.add('idle'), 2500); }
@@ -317,6 +318,10 @@ $('glowtog').onclick = () => { settings.glow = !settings.glow; saveSettings(); s
 // Sessions start only on heartbeats that are actually arriving, not on what Bluetooth says (see h10.js), and say so
 // out loud mid-session if they stop: the heart line may be hidden, so silence would go unnoticed.
 const beatsFlowing = () => beats.length > 0 && now() - beats[beats.length - 1].t < 5;
+// The H10's motion sensor usually starts within seconds, but has taken 30. Starting without it costs the resting breathing
+// rate and the "breathe smaller" cue, so Begin waits for it, though never long: a session works on heartbeats alone.
+const motionLate = () => !!strap?.acc && now() - connectedAt < 60 && !(acc.length && now() - acc[acc.length - 1].t < 5);
+const ready = () => connected && beatsFlowing() && !motionLate();
 function noBeatCheck(t) {
   const ok = !run || t - Math.max(beats.length ? beats[beats.length - 1].t : 0, run.tStart) < 10;
   if (!ok && $('noBeat').hidden) { note('lost-signal sound'); tone(294, .9); setTimeout(() => tone(220, 1.4), 450); }   // eyes may be closed
@@ -324,15 +329,16 @@ function noBeatCheck(t) {
 }
 setInterval(() => { if (!run) updateButtons(); }, 1000);
 function updateButtons() {
-  const noBt = !SIM && !bluetoothAvailable(), live = connected && beatsFlowing();
+  const noBt = !SIM && !bluetoothAvailable(), live = ready();
+  const wait = connected && beatsFlowing() ? 'Waiting for the motion sensor…' : 'Waiting for heartbeats…';
   if (!run) $('noBeat').hidden = true;
-  $('go').disabled = noBt || (connected && !live); $('go').textContent = !connected ? 'Connect strap' : live ? 'Begin' : 'Waiting for heartbeats…';
+  $('go').disabled = noBt || (connected && !live); $('go').textContent = !connected ? 'Connect strap' : live ? 'Begin' : wait;
   document.body.classList.toggle('running', !!run); document.body.dataset.show = run?.kind === 'assess' ? 'test' : settings.show;
-  $('aGo').disabled = !live; $('aGo').textContent = !connected ? 'Connect the strap first' : live ? 'Begin' : 'Waiting for heartbeats…';
+  $('aGo').disabled = !live; $('aGo').textContent = !connected ? 'Connect the strap first' : live ? 'Begin' : wait;
   document.querySelectorAll('.tabs button').forEach(b => b.disabled = !!run && b.getAttribute('aria-selected') !== 'true');
 }
 
-$('go').onclick = () => { if (!run) connected ? beatsFlowing() && startPractice() : $('connect').click(); };
+$('go').onclick = () => { if (!run) connected ? ready() && startPractice() : $('connect').click(); };
 
 let starting = false;                          // a double click on Begin must not start two sessions
 async function startPractice() {

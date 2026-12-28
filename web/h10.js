@@ -208,7 +208,7 @@ export class SimH10 {
       held.push(...this.body.beatsUntil(t));
       while (held.length && held[0].t + SIM_LATE <= t) { const b = held.shift(); this.onPacket?.('hr', hrPacket(b.rr)); this.onBeat?.({ t: b.t + t0 + SIM_LATE, rr: b.rr }); }
       const a = this.body.accUntil(this.last, t).map(s => ({ ...s, t: s.t + t0 }));
-      this.last = t; if (a.length) { this.onPacket?.('acc', accPacket(a)); this.onAcc?.(a); }
+      this.last = t; if (a.length && t >= this.body.accFrom) { this.onPacket?.('acc', accPacket(a)); this.onAcc?.(a); }
     }, 250);
     this.onStatus?.('Simulated strap', 'on');
   }
