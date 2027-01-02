@@ -652,6 +652,15 @@ function renderHistory() {
 const DAY = 864e5;
 function tip(e, html) { const t = $('tip'); if (!html) { t.hidden = true; return; } t.innerHTML = html; t.hidden = false; t.style.left = Math.min(e.clientX + 12, innerWidth - t.offsetWidth - 8) + 'px'; t.style.top = (e.clientY - t.offsetHeight - 10) + 'px'; }
 
+// Every Progress chart covers the same whole weeks, Monday to Sunday, ending with this one, on the same axis, so they can be read against each other.
+const WEEKS = 8;
+function weekStarts() {             // WEEKS + 1 Mondays at midnight; stepped by calendar day, so a clock change doesn't shift them
+  const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7) - 7 * (WEEKS - 1));
+  return Array.from({ length: WEEKS + 1 }, (_, i) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + 7 * i).getTime());
+}
+const weekAxis = (starts, X, bottom, H) => starts.map((t, i) => `<line class="grid" x1="${X(t).toFixed(1)}" x2="${X(t).toFixed(1)}" y1="${bottom}" y2="${bottom + 4}"/>` +
+  (i % 2 || i === WEEKS ? '' : `<text class="axis" x="${X(t).toFixed(1)}" y="${H - 4}" text-anchor="middle">${new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</text>`)).join('');
+
 // One-axis time chart ('' until a series has two points): dots (+ optional 7-day line) per series, hover crosshair with every series' value.
 // The practice just done: a dot per breath, and a line through the average of five, because single breaths vary a lot.
 // The scale is the same for every session unless one goes off it. hidden: stretches [from, to] in seconds when the heart line was away.
@@ -676,9 +685,9 @@ function swingChart(s, end, hidden) {
   fig.innerHTML = `<figcaption>Swing per breath, bpm</figcaption>${svg}${hidden.length ? '<div class="key"><span class="k hid"></span>heart line hidden</div>' : ''}`;
   return fig;
 }
-function timeChart({ title, series, unit, days = 90, lowerIsBetter = false, fmtY = v => v }) {
-  const t1 = Date.now(), t0 = t1 - days * DAY;
-  series = series.map(s => ({ ...s, pts: s.pts.filter(p => p.x >= t0) }));
+function timeChart({ title, series, unit, fmtY = v => v }) {
+  const starts = weekStarts(), t0 = starts[0], t1 = starts[WEEKS];
+  series = series.map(s => ({ ...s, every: s.pts, pts: s.pts.filter(p => p.x >= t0 && p.x < t1) }));
   if (Math.max(...series.map(s => s.pts.length)) < 2) return '';      // nothing to compare yet: no chart
   const fig = document.createElement('figure'); fig.className = 'pfig';
   fig.innerHTML = `<figcaption>${title}</figcaption>`;
@@ -689,11 +698,11 @@ function timeChart({ title, series, unit, days = 90, lowerIsBetter = false, fmtY
   const step = niceStep((hi - lo) / 4);
   let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${title}">`;
   for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) svg += `<line class="grid" x1="${L}" x2="${W - 8}" y1="${Y(v)}" y2="${Y(v)}"/><text class="axis" x="${L - 6}" y="${Y(v) + 3}" text-anchor="end">${fmtY(+v.toFixed(2))}</text>`;
-  for (let d = 0; d <= days; d += days > 60 ? 30 : 7) { const t = t1 - d * DAY; svg += `<text class="axis" x="${X(t)}" y="${H - 4}" text-anchor="middle">${d ? new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : 'today'}</text>`; }
+  svg += weekAxis(starts, X, T + h, H);
   for (const s of series) {
-    const pts = s.pts.filter(p => p.x >= t0).sort((a, b) => a.x - b.x);
+    const pts = [...s.pts].sort((a, b) => a.x - b.x);
     if (s.avg && pts.length > 3) {
-      const avg = pts.map(p => { const w7 = pts.filter(q => q.x > p.x - 7 * DAY && q.x <= p.x); return [p.x, w7.reduce((a, q) => a + q.y, 0) / w7.length]; });
+      const avg = pts.map(p => { const w7 = s.every.filter(q => q.x > p.x - 7 * DAY && q.x <= p.x); return [p.x, w7.reduce((a, q) => a + q.y, 0) / w7.length]; });
       svg += `<path d="${avg.map(([x, y], i) => `${i ? 'L' : 'M'}${X(x).toFixed(1)},${Y(y).toFixed(1)}`).join('')}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round"/>`;
     }
     for (const p of pts) svg += `<circle cx="${X(p.x).toFixed(1)}" cy="${Y(p.y).toFixed(1)}" r="${s.avg ? 2.5 : 4}" fill="${s.hollow ? 'var(--bone)' : s.color}" stroke="${s.color}" stroke-width="${s.hollow ? 1.5 : 0}" opacity="${s.avg ? .45 : 1}"/>`;
@@ -723,9 +732,9 @@ function weekChart(pr, pacer = []) {
   const fig = document.createElement('figure'); fig.className = 'pfig';
   fig.innerHTML = '<figcaption>Practice minutes per week</figcaption>' + (pacer.length
     ? '<div class="key"><span class="k" style="background:var(--heart);width:10px;height:10px;border-radius:2px"></span>with the strap<span class="k" style="background:var(--air);width:10px;height:10px;border-radius:2px"></span>Breathe app</div>' : '');
-  const weeks = [], start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
-  const mins = (list, a) => list.filter(s => { const t = Date.parse(s.start); return t >= a && t < a + 7 * DAY; }).reduce((x, s) => x + (s.pacedMin || 0), 0);
-  for (let i = 7; i >= 0; i--) { const a = start.getTime() - i * 7 * DAY, s1 = mins(pr, a), s2 = mins(pacer, a); weeks.push({ a, s1, s2, m: s1 + s2 }); }
+  const starts = weekStarts();
+  const mins = (list, a, b) => list.filter(s => { const t = Date.parse(s.start); return t >= a && t < b; }).reduce((x, s) => x + (s.pacedMin || 0), 0);
+  const weeks = starts.slice(0, WEEKS).map((a, i) => { const s1 = mins(pr, a, starts[i + 1]), s2 = mins(pacer, a, starts[i + 1]); return { a, s1, s2, m: s1 + s2 }; });
   const W = 440, H = 150, L = 36, B = 20, T = 8, w = W - L - 8, h = H - B - T, max = Math.max(70, ...weeks.map(x => x.m)), bw = w / weeks.length;
   const Y = v => T + h - v / max * h;
   let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Practice minutes per week">`;
@@ -737,9 +746,9 @@ function weekChart(pr, pacer = []) {
     const top = (y0, y1, fill) => `<path d="M${bx},${y0}V${y1 + 4}q0,-4 4,-4h${bw - 14}q4,0 4,4V${y0}z" fill="${fill}">${tip}</path>`;
     if (x.s1 > 0 && x.s2 > 0) svg += `<rect x="${bx}" y="${Y(x.s1)}" width="${bw - 6}" height="${T + h - Y(x.s1)}" fill="var(--heart)">${tip}</rect>` + top(Y(x.s1) - 2, Y(x.m), 'var(--air)');
     else if (x.m > 0) svg += top(T + h, Y(x.m), x.s1 > 0 ? 'var(--heart)' : 'var(--air)');
-    svg += `<text class="axis" x="${bx + (bw - 6) / 2}" y="${H - 4}" text-anchor="middle">${i === weeks.length - 1 ? 'this wk' : new Date(x.a).toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' })}</text>`;
     if (x.m > 0) svg += `<text class="axis" x="${bx + (bw - 6) / 2}" y="${Y(x.m) - 4}" text-anchor="middle">${Math.round(x.m)}</text>`;
   });
+  svg += weekAxis(starts, t => L + (t - starts[0]) / (starts[WEEKS] - starts[0]) * w, T + h, H);
   svg += `<line x1="${L}" x2="${W - 8}" y1="${Y(70)}" y2="${Y(70)}" stroke="var(--brass)" stroke-dasharray="4 3"/><text class="axis" x="${W - 8}" y="${Y(70) - 4}" text-anchor="end">10 min a day</text></svg>`;
   fig.insertAdjacentHTML('beforeend', svg);
   return fig;
@@ -794,8 +803,8 @@ async function renderProgress() {
     card('Anxiety, before → after', anx.length ? `${(anx.reduce((a, s) => a + s.anxietyBefore, 0) / anx.length).toFixed(1)} → ${(anx.reduce((a, s) => a + s.anxietyAfter, 0) / anx.length).toFixed(1)}` : null, anx.length ? `average of ${anx.length} session${anx.length === 1 ? "" : "s"}, 0–10` : 'rate it before and after a session');
   const figs = $('figs'); figs.innerHTML = '';
   figs.append(weekChart(pr, pacer));
-  figs.append(timeChart({ title: 'Breathing rate at night (lower is the goal)', unit: '/min', days: 120, series: [{ name: 'night', color: 'var(--air)', pts: nightBR, avg: true }] }));
-  figs.append(timeChart({ title: 'HRV at night (RMSSD, higher is the goal)', unit: ' ms', days: 120, series: [{ name: 'night', color: 'var(--heart)', pts: nightHRV, avg: true }] }));
+  figs.append(timeChart({ title: 'Breathing rate at night (lower is the goal)', unit: '/min', series: [{ name: 'night', color: 'var(--air)', pts: nightBR, avg: true }] }));
+  figs.append(timeChart({ title: 'HRV at night (RMSSD, higher is the goal)', unit: ' ms', series: [{ name: 'night', color: 'var(--heart)', pts: nightHRV, avg: true }] }));
   figs.append(timeChart({ title: 'Resting breathing rate, the minute before practice (lower is the goal)', unit: '/min', series: [{ name: 'resting', color: 'var(--air)', pts: pr.filter(s => s.restBreath != null && s.restMethod === 'breaths').map(s => ({ x: d(s), y: s.restBreath })) }] }));
   figs.append(timeChart({ title: 'Resting HRV, the minute before practice', unit: ' ms', series: [{ name: 'resting', color: 'var(--heart)', pts: pr.filter(s => s.restRMSSD != null).map(s => ({ x: d(s), y: s.restRMSSD })) }] }));
   figs.append(timeChart({ title: 'Heart-rate swing per breath during practice', unit: ' bpm', series: [{ name: 'swing', color: 'var(--heart)', pts: pr.filter(s => s.rsa != null).map(s => ({ x: d(s), y: s.rsa })) }] }));
